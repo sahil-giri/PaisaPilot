@@ -44,13 +44,33 @@ from app.db.session import build_engine, get_db, normalize_database_url  # noqa:
 from app.main import app  # noqa: E402
 
 
-def _same_db(a: str, b: str) -> bool:
-    ua, ub = normalize_database_url(a), normalize_database_url(b)
-    return (ua.host, ua.port, ua.database) == (ub.host, ub.port, ub.database)
+def database_identity(url: str) -> tuple[str, int, str]:
+    """(host, port, database) with every spelling of the same server collapsed together.
+
+    Hostnames are case-insensitive and may carry a trailing dot; Neon's pooled hostname is
+    the direct one with "-pooler" appended to the endpoint ID; the default port is 5432.
+    """
+    u = normalize_database_url(url)
+    host = (u.host or "").lower().rstrip(".")
+    first, dot, rest = host.partition(".")
+    if first.endswith("-pooler"):
+        host = first.removesuffix("-pooler") + dot + rest
+    return host, u.port or 5432, u.database or ""
 
 
-if TEST_DATABASE_URL and any(_same_db(TEST_DATABASE_URL, u) for u in _protected_urls):
-    pytest.exit("TEST_DATABASE_URL points at the same database as DATABASE_URL; refusing to run")
+def same_database(a: str, b: str) -> bool:
+    """True if a and b may be the same database. Fails closed: unparseable means 'same'."""
+    try:
+        return database_identity(a) == database_identity(b)
+    except Exception:
+        return True
+
+
+if TEST_DATABASE_URL and any(same_database(TEST_DATABASE_URL, u) for u in _protected_urls):
+    pytest.exit(
+        "TEST_DATABASE_URL may point at the same database as DATABASE_URL or "
+        "DATABASE_URL_DIRECT (or could not be parsed); refusing to run any tests"
+    )
 
 
 def alembic_config(url: str) -> Config:
