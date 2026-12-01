@@ -1,0 +1,38 @@
+from typing import Annotated
+
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.orm import Session
+
+from app.core.errors import AppError
+from app.core.security import InvalidTokenError, decode_access_token
+from app.db.session import get_db
+from app.models.user import User
+from app.services.auth_service import get_active_user
+
+_bearer = HTTPBearer(auto_error=False, description="Paste the access_token from /auth/login")
+
+DbSession = Annotated[Session, Depends(get_db)]
+
+
+def _unauthorized(message: str) -> AppError:
+    return AppError(401, "NOT_AUTHENTICATED", message, headers={"WWW-Authenticate": "Bearer"})
+
+
+def get_current_user(
+    db: DbSession,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> User:
+    if credentials is None:
+        raise _unauthorized("Missing bearer token")
+    try:
+        user_id = decode_access_token(credentials.credentials)
+    except InvalidTokenError:
+        raise _unauthorized("Invalid or expired token") from None
+    user = get_active_user(db, user_id)
+    if user is None:
+        raise _unauthorized("Invalid or expired token")
+    return user
+
+
+CurrentUser = Annotated[User, Depends(get_current_user)]
