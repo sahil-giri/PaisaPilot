@@ -1,0 +1,85 @@
+@import "tailwindcss";
+
+/*
+ * PaisaPilot design tokens.
+ * Colours are named for their role in the product, not their hue, so a
+ * future re-skin only touches this block.
+ */
+@theme {
+  --color-paper: #f3f4f8;
+  --color-surface: #ffffff;
+  --color-ink: #101936;
+  --color-ink-soft: #3b4466;
+  --color-muted: #646c8a;
+  --color-line: #dfe2ec;
+  --color-line-strong: #c5cad9;
+
+  --color-pilot-50: #eef1fd;
+  --color-pilot-100: #dce2fb;
+  --color-pilot-500: #3a50e0;
+  --color-pilot-600: #2438c4;
+  --color-pilot-700: #1b2b9e;
+
+  --color-marigold-100: #fdf1d2;
+  --color-marigold-500: #f0a91a;
+  --color-marigold-700: #8a5a00;
+
+  --color-gain-100: #ddf3ea;
+  --color-gain-600: #107a57;
+
+  --color-loss-100: #fbe3e6;
+  --color-loss-600: #bf3345;
+
+  --font-display: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  /* Instrument Sans has no ₹ glyph; Bricolage is second so ₹ never falls to a system font. */
+  --font-sans: "Instrument Sans Variable", "Bricolage Grotesque Variable", ui-sans-serif,
+    system-ui, sans-serif;
+
+  /* Deliberately different radii per role instead of one radius everywhere. */
+  --radius-card: 1rem;
+  --radius-control: 0.625rem;
+  --radius-tile: 0.5rem;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background: var(--color-paper);
+  }
+
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-pilot-600);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: var(--color-marigold-100);
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
