@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -36,3 +36,30 @@ def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def _query_aliases(dependant) -> set[str]:
+    names = {p.alias for p in dependant.query_params}
+    for sub in dependant.dependencies:
+        names |= _query_aliases(sub)
+    return names
+
+
+def reject_unknown_query_params(request: Request) -> None:
+    """Return 422 for query parameters the endpoint doesn't declare.
+
+    FastAPI ignores unknown query parameters by default, so a typo or an old snake_case name
+    (`?date_from=` instead of `?dateFrom=`) would silently return data for the wrong period.
+    """
+    route = request.scope.get("route")
+    if route is None or not hasattr(route, "dependant"):
+        return
+    allowed = _query_aliases(route.dependant)
+    unknown = sorted(set(request.query_params.keys()) - allowed)
+    if unknown:
+        raise AppError(
+            422,
+            "UNKNOWN_QUERY_PARAMETER",
+            f"Unknown query parameter(s): {', '.join(unknown)}",
+            {"unknown": unknown, "allowed": sorted(allowed)},
+        )

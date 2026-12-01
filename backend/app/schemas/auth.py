@@ -1,6 +1,8 @@
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, EmailStr, Field, StringConstraints
+from pydantic import AfterValidator, EmailStr, Field, StringConstraints
+
+from app.schemas.common import ApiModel, ApiRequest
 
 
 def _lower(value: str) -> str:
@@ -13,18 +15,18 @@ Password = Annotated[str, Field(min_length=8, max_length=128)]
 FullName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(ApiRequest):
     email: NormalizedEmail
     password: Password
     full_name: FullName
 
 
-class LoginRequest(BaseModel):
+class LoginRequest(ApiRequest):
     email: NormalizedEmail
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
-class TokenResponse(BaseModel):
+class TokenResponse(ApiModel):
     access_token: str
     token_type: Literal["bearer"] = "bearer"  # noqa: S105  (OAuth token type, not a secret)
     expires_in: int = Field(description="Seconds until the token expires")

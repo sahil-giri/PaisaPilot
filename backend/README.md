@@ -49,6 +49,24 @@ Always read the generated file before applying it.
 uvicorn app.main:app --reload
 ```
 
+## Demo data (development only)
+
+Needs `ENVIRONMENT=development` and a database. Register a fresh user first, then either call
+`POST /api/v1/dev/demo-data` as that user, or:
+
+```powershell
+python -m app.demo.seed --email demo@paisapilot.local
+```
+
+Add `--reset` to replace previously loaded demo data. You'll be asked to type `RESET DEMO DATA`.
+Accounts containing any real data are refused, and only demo-marked rows are ever deleted.
+
+Regenerate the response examples in `docs/API_CONTRACT.md` (no database needed):
+
+```powershell
+python -m scripts.contract_examples
+```
+
 ## Test and lint
 
 ```powershell

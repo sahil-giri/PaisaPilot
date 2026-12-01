@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
-from app.api.v1 import health
+from app.api.v1 import dev, health
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
@@ -25,6 +25,11 @@ def create_app() -> FastAPI:
     register_error_handlers(app)
     app.include_router(health.router)
     app.include_router(api_router)
+    # Dev-only routes: hidden from docs outside development, and each route also returns 404
+    # at request time unless ENVIRONMENT=development.
+    app.include_router(
+        dev.router, prefix="/api/v1", include_in_schema=settings.environment == "development"
+    )
     return app
 
 

@@ -40,7 +40,7 @@ def test_validation_error_envelope(client):
     try:
         r = client.post(
             "/api/v1/auth/register",
-            json={"email": "not-an-email", "password": "short", "full_name": ""},
+            json={"email": "not-an-email", "password": "short", "fullName": ""},
         )
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -48,7 +48,7 @@ def test_validation_error_envelope(client):
     body = r.json()["error"]
     assert body["code"] == "VALIDATION_ERROR"
     fields = {d["field"] for d in body["details"]}
-    assert {"body.email", "body.password", "body.full_name"} <= fields
+    assert {"body.email", "body.password", "body.fullName"} <= fields
 
 
 def test_cors_allows_frontend_dev_origin(client):

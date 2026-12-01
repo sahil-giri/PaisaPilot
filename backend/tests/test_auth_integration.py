@@ -16,7 +16,7 @@ PASSWORD = "Sahi-Password-2026"
 
 def _register(client, email="asha@example.in", password=PASSWORD, name="Asha Iyer"):
     return client.post(
-        "/api/v1/auth/register", json={"email": email, "password": password, "full_name": name}
+        "/api/v1/auth/register", json={"email": email, "password": password, "fullName": name}
     )
 
 
@@ -45,8 +45,8 @@ def test_register_creates_user_with_argon2_hash(db_client, db_session):
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["email"] == "asha@example.in"
-    assert body["full_name"] == "Asha Iyer"
-    assert "password" not in body and "password_hash" not in body
+    assert body["fullName"] == "Asha Iyer"
+    assert not {"password", "passwordHash", "password_hash"} & body.keys()
 
     stored = db_session.scalar(select(User).where(User.email == "asha@example.in"))
     assert stored is not None
@@ -66,10 +66,10 @@ def test_login_and_me(db_client):
     r = _login(db_client, email="ASHA@EXAMPLE.IN")
     assert r.status_code == 200, r.text
     tok = r.json()
-    assert tok["token_type"] == "bearer"
-    assert tok["expires_in"] > 0
+    assert tok["tokenType"] == "bearer"
+    assert tok["expiresIn"] > 0
 
-    me = db_client.get("/api/v1/auth/me", headers=_auth(tok["access_token"]))
+    me = db_client.get("/api/v1/auth/me", headers=_auth(tok["accessToken"]))
     assert me.status_code == 200
     assert me.json()["email"] == "asha@example.in"
 
@@ -97,7 +97,7 @@ def test_token_for_missing_user_rejected(db_client):
 
 def test_inactive_user_cannot_log_in_or_use_token(db_client, db_session):
     _register(db_client)
-    token = _login(db_client).json()["access_token"]
+    token = _login(db_client).json()["accessToken"]
     user = db_session.scalar(select(User).where(User.email == "asha@example.in"))
     user.is_active = False
     db_session.commit()
@@ -108,9 +108,9 @@ def test_inactive_user_cannot_log_in_or_use_token(db_client, db_session):
 def test_each_token_sees_only_its_own_user(db_client):
     _register(db_client, email="asha@example.in", name="Asha Iyer")
     _register(db_client, email="rohan@example.in", name="Rohan Mehta")
-    asha = _login(db_client, email="asha@example.in").json()["access_token"]
-    rohan = _login(db_client, email="rohan@example.in").json()["access_token"]
-    assert db_client.get("/api/v1/auth/me", headers=_auth(asha)).json()["full_name"] == "Asha Iyer"
+    asha = _login(db_client, email="asha@example.in").json()["accessToken"]
+    rohan = _login(db_client, email="rohan@example.in").json()["accessToken"]
+    assert db_client.get("/api/v1/auth/me", headers=_auth(asha)).json()["fullName"] == "Asha Iyer"
     assert (
-        db_client.get("/api/v1/auth/me", headers=_auth(rohan)).json()["full_name"] == "Rohan Mehta"
+        db_client.get("/api/v1/auth/me", headers=_auth(rohan)).json()["fullName"] == "Rohan Mehta"
     )

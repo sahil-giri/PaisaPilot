@@ -48,3 +48,18 @@ def parse_money(value: object) -> Decimal:
 def format_money(value: Decimal) -> str:
     """Serialise to a plain decimal string with exactly 2 places (no exponent, no commas)."""
     return format(quantize_money(value), "f")
+
+
+# Ratios (savings rate, category share): 0.2856 means 28.56 %. Four decimal places keep the
+# same precision as a percentage with two decimals.
+RATIO_PLACES = Decimal("0.0001")
+
+
+def quantize_ratio(value: Decimal) -> Decimal:
+    return value.quantize(RATIO_PLACES, rounding=ROUND_HALF_UP)
+
+
+def ratio_to_json(value: Decimal) -> float:
+    """Ratios are sent as JSON numbers (not money, so a float is acceptable on the wire).
+    A 4-decimal value round-trips exactly through float's shortest repr, e.g. 0.2856."""
+    return float(quantize_ratio(value))

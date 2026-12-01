@@ -29,6 +29,36 @@ through the HTTP API documented in [`API_CONTRACT.md`](API_CONTRACT.md).
    login if parameters change. Login errors never reveal whether an email exists.
 5. **Secrets** live only in `backend/.env` (gitignored). `.env.example` documents every variable.
 6. **Errors** always use the envelope `{"error": {"code", "message", "details"}}`.
+7. **Wire format is camelCase; Python is snake_case.** Response schemas extend
+   `schemas.common.ApiModel` and request bodies extend `ApiRequest` (camelCase only, unknown
+   keys rejected). Query parameters declare a camelCase `alias`, and unknown query parameters
+   are rejected (`UNKNOWN_QUERY_PARAMETER`). Money goes out as 2-place strings (`Money`) and
+   ratios as 0–1 numbers with ≤ 4 decimals (`Ratio`). `tests/test_api_conventions.py`
+   enforces this across the whole OpenAPI schema.
+8. **Cross-table references are user-scoped in the database too.** `transactions.account_id`,
+   `transactions.recurring_payment_id` and `recurring_payments.account_id` are composite
+   foreign keys on `(id, user_id)`, so Postgres rejects a link to another user's row even if
+   service code is wrong. Categories may be system rows (`user_id IS NULL`), so their
+   visibility is enforced via `scoping.visible_categories_select`.
+9. **Enums** are `VARCHAR(20)` + named CHECK constraints (not native PG enums), declared
+   identically in models and migrations; `tests/test_migrations_offline.py` compares the two.
+
+## Transaction semantics
+
+Amounts are always positive; `txn_type` gives meaning: `income`, `expense` (consumption incl.
+EMIs), `investment` (SIP etc.; savings, never an expense) and `transfer` (own accounts; excluded
+from all totals). Definitions of every analytics figure live in `app/engines/analytics.py` and
+`docs/API_CONTRACT.md`.
+
+## Demo data
+
+`app/demo/generator.py` is a pure, deterministic generator of fictional data. It is loaded only
+through `app/services/demo.py`, which:
+- runs only when `ENVIRONMENT=development`
+- touches only the caller's rows
+- marks every row it inserts (`source='demo'` / `is_demo=true`)
+- refuses outright if the user has any non-demo data
+- deletes only marked rows, and only on an explicit reset with the confirmation phrase
 
 ## Neon connection
 
@@ -43,7 +73,8 @@ through the HTTP API documented in [`API_CONTRACT.md`](API_CONTRACT.md).
 
 ## Testing
 
-- Unit tests: no external services.
+- Unit tests: no external services. They also check that every service query filters on
+  `user_id` (by compiling the SQL), and that migrations match models (offline DDL comparison).
 - Integration tests (`@pytest.mark.integration`): run Alembic `downgrade base` → `upgrade head`
   once per session, then each test runs in a transaction that is rolled back. A test also
   checks the models and migrations agree (autogenerate diff is empty).
@@ -54,7 +85,8 @@ through the HTTP API documented in [`API_CONTRACT.md`](API_CONTRACT.md).
 | Phase | Scope |
 |---|---|
 | 0 ✅ | Scaffold, config, DB, Alembic, auth, health, CI, docs |
-| 1 | Accounts, categories, transactions, CSV import, seed data, analytics, dashboard |
+| 1 ✅ | Models for profile/accounts/categories/transactions/recurring/goals/budgets; transactions CRUD; categories and accounts (read); analytics; demo data |
+| 1.x | Accounts/goals/budgets/profile CRUD, custom categories, CSV import, dashboard |
 | 2 | Financial Health Score, Money Leak Detector, Financial Calendar |
 | 3 | Forecasting, Stress Testing, Digital Twin / what-if |
 | 4 | AI Financial Copilot (Claude API, tool use over engines) |
