@@ -1,4 +1,4 @@
-"""GET /api/v1/dashboard/overview response (API contract v0.3).
+"""GET /api/v1/dashboard/overview response (API contract v0.4, additive over v0.3).
 
 Model names are prefixed with "Dashboard" so their OpenAPI component names never collide with
 the analytics schemas.
@@ -14,16 +14,28 @@ BillStatus = Literal["overdue", "due_soon", "scheduled"]
 BillKind = Literal["rent", "emi", "sip", "bill", "subscription", "insurance", "other"]
 HealthBand = Literal["critical", "fragile", "steady", "strong"]
 LeakKind = Literal["subscription", "fees", "interest", "duplicate", "other"]
+LeakBasis = Literal["actual_cost_change", "actual_cost", "possible_duplicate_charge"]
+
+
+class DashboardAvailabilityReasons(ApiModel):
+    """v0.4: why each flag is false (null when the flag is true)."""
+
+    health_score: Literal["insufficient_data"] | None
+    upcoming_bills: Literal["no_tracked_recurring_payments"] | None
+    leaks: Literal["insufficient_history"] | None
 
 
 class DashboardAvailability(ApiModel):
-    health_score: bool  # false until Phase 2
-    upcoming_bills: bool  # false until recurring-payment APIs exist
-    leaks: bool  # false until Phase 2
+    """A flag is true only when its calculation produced a usable result for this user."""
+
+    health_score: bool  # the health score has at least 3 measurable factors
+    upcoming_bills: bool  # at least one active tracked recurring payment
+    leaks: bool  # at least 2 full months of transaction history
+    reasons: DashboardAvailabilityReasons  # v0.4
 
 
 class DashboardHealthFactor(ApiModel):
-    """Proposed future (Phase 2)."""
+    """One measured factor of the health score (missing factors are left out)."""
 
     id: str
     label: str
@@ -32,7 +44,7 @@ class DashboardHealthFactor(ApiModel):
 
 
 class DashboardHealthScore(ApiModel):
-    """Proposed future (Phase 2). Always null in v1."""
+    """From GET /health-score (M5); null when fewer than 3 factors can be measured."""
 
     score: int
     band: HealthBand
@@ -66,7 +78,7 @@ class DashboardCategorySpend(ApiModel):
 
 
 class DashboardUpcomingBill(ApiModel):
-    """Proposed future. Never returned while availability.upcomingBills is false."""
+    """An unpaid expense or investment due in the next 30 days, or overdue (M1)."""
 
     id: str  # "<recurringPaymentId>:<dueDate>"
     recurring_payment_id: UUID
@@ -79,13 +91,14 @@ class DashboardUpcomingBill(ApiModel):
 
 
 class DashboardMoneyLeak(ApiModel):
-    """Proposed future (Phase 2). The list is always empty in v1."""
+    """A money leak in the current month (M3)."""
 
     id: str
     title: str
     description: str
     kind: LeakKind
-    estimated_monthly_loss: NonNegativeMoney
+    estimated_monthly_loss: NonNegativeMoney  # for possible duplicates: the possible extra charge
+    basis: LeakBasis  # v0.4: only actual_cost* count toward leaksMonthlyTotal
 
 
 class DashboardOverview(ApiModel):
@@ -100,7 +113,7 @@ class DashboardOverview(ApiModel):
     cashflow: list[DashboardCashflowPoint]  # exactly 6, oldest -> newest
     spending_by_category: list[DashboardCategorySpend]
     upcoming_bills: list[DashboardUpcomingBill]  # [] while unavailable
-    upcoming_bills_total: NonNegativeMoney | None  # null while unavailable
-    leaks: list[DashboardMoneyLeak]  # [] until Phase 2
-    leaks_monthly_total: NonNegativeMoney | None  # null until Phase 2
+    upcoming_bills_total: NonNegativeMoney | None  # null exactly when unavailable
+    leaks: list[DashboardMoneyLeak]  # [] while unavailable
+    leaks_monthly_total: NonNegativeMoney | None  # actual costs only; null when unavailable
     algorithm_version: str

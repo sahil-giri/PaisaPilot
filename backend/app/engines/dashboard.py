@@ -35,7 +35,7 @@ from app.engines.analytics import (
 )
 from app.models.enums import TxnType
 
-DASHBOARD_VERSION = "dashboard-1.0"
+DASHBOARD_VERSION = "dashboard-1.1"  # 1.1: contract v0.4 (Phase 2 parts, availability reasons)
 CASHFLOW_MONTHS = 6
 
 

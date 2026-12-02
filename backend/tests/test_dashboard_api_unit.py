@@ -53,7 +53,12 @@ def serve(client, monkeypatch):
         monkeypatch.setattr(dashboard_service, "fetch_records", fake_fetch)
         monkeypatch.setattr(dashboard_service, "category_lookup", fake_lookup)
         monkeypatch.setattr(dashboard_service, "today_ist", lambda: AS_OF)
+        monkeypatch.setattr(
+            dashboard_service, "phase2_parts", lambda db, user_id, as_of, records: parts["value"]
+        )
         return calls
+
+    parts = {"value": dashboard_service.UNAVAILABLE}
 
     app.dependency_overrides[get_current_user] = lambda: _FakeUser()
     app.dependency_overrides[get_db] = lambda: None
@@ -110,12 +115,12 @@ def test_v1_unavailable_sections(serve):
     set_records(FIXTURE_A)
     body = client.get(URL).json()
     assert set(body) == TOP_LEVEL_KEYS
-    assert body["availability"] == {"healthScore": False, "upcomingBills": False, "leaks": False}
+    assert body["availability"] == EXPECTED_EXAMPLE["availability"]
     assert body["healthScore"] is None
     assert body["upcomingBills"] == [] and body["upcomingBillsTotal"] is None
     assert body["leaks"] == [] and body["leaksMonthlyTotal"] is None
     assert body["currency"] == "INR"
-    assert body["algorithmVersion"] == "dashboard-1.0"
+    assert body["algorithmVersion"] == "dashboard-1.1"
 
 
 def test_brand_new_user_empty_state(serve):

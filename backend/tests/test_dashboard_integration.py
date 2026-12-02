@@ -42,12 +42,30 @@ def insert_rows(db, user, rows):
 # ---------- end to end ------------------------------------------------------------------
 
 
+PHASE2_KEYS = {
+    "availability",
+    "healthScore",
+    "upcomingBills",
+    "upcomingBillsTotal",
+    "leaks",
+    "leaksMonthlyTotal",
+}
+
+
+def v03_figures(body: dict) -> dict:
+    """The v0.3 part of a response; the Phase 2 parts (v0.4) depend on the user's other data."""
+    return {k: v for k, v in body.items() if k not in PHASE2_KEYS}
+
+
 def test_fixture_a_end_to_end_equals_contract_example(db_client, db_session, pinned_today):
     user, auth = make_user(db_session, "asha@example.in", "Asha")
     insert_rows(db_session, user, FIXTURE_A_ROWS)
     r = db_client.get(URL, headers=auth)
     assert r.status_code == 200, r.text
-    assert r.json() == EXPECTED_EXAMPLE
+    assert v03_figures(r.json()) == v03_figures(EXPECTED_EXAMPLE)
+    availability = r.json()["availability"]
+    assert availability["upcomingBills"] is False  # no tracked recurring payments
+    assert availability["leaks"] is True  # Jun-Oct: enough history
 
 
 def test_fixture_b_end_to_end_investments_and_transfers(db_client, db_session, pinned_today):
@@ -81,7 +99,9 @@ def test_other_users_data_never_leaks(db_client, db_session, pinned_today):
             (date(2026, 10, 2), TxnType.EXPENSE, "11111.00", "shopping"),
         ],
     )
-    assert db_client.get(URL, headers=asha_auth).json() == EXPECTED_EXAMPLE
+    assert v03_figures(db_client.get(URL, headers=asha_auth).json()) == v03_figures(
+        EXPECTED_EXAMPLE
+    )
     rohan_body = db_client.get(URL, headers=rohan_auth).json()
     assert rohan_body["thisMonth"] == {
         "month": "2026-11",
@@ -157,9 +177,11 @@ def test_demo_user_gets_no_upcoming_bills(db_client, db_session, monkeypatch):
     assert recurring > 0  # demo data has recurring payments...
 
     body = db_client.get(URL, headers=auth).json()  # real "today" for demo data
-    assert body["availability"] == {"healthScore": False, "upcomingBills": False, "leaks": False}
-    assert body["upcomingBills"] == []  # ...but they are not exposed as bills in v1
-    assert body["upcomingBillsTotal"] is None
+    # v0.4: the demo's tracked recurring payments, history and health score are all used
+    assert body["availability"]["upcomingBills"] is True and body["upcomingBills"]
+    assert body["upcomingBillsTotal"] is not None
+    assert body["availability"]["leaks"] is True and body["leaksMonthlyTotal"] is not None
+    assert body["availability"]["healthScore"] is True and body["healthScore"]["score"] >= 0
     assert body["thisMonth"]["income"] != "0.00" or body["cashflow"][-2]["income"] != "0.00"
 
 

@@ -64,11 +64,20 @@ FIXTURE_B_EXTRA_ROWS = [
     (date(2026, 11, 3), TRF, "12000.00", "credit_card_payment"),
 ]
 
-# The v0.3 contract example response, verbatim.
+# The contract example response (v0.4: the v0.3 figures, for a user with no Phase 2 data yet).
 EXPECTED_EXAMPLE = {
     "asOf": "2026-11-20",
     "currency": "INR",
-    "availability": {"healthScore": False, "upcomingBills": False, "leaks": False},
+    "availability": {
+        "healthScore": False,
+        "upcomingBills": False,
+        "leaks": False,
+        "reasons": {
+            "healthScore": "insufficient_data",
+            "upcomingBills": "no_tracked_recurring_payments",
+            "leaks": "insufficient_history",
+        },
+    },
     "healthScore": None,
     "thisMonth": {
         "month": "2026-11",
@@ -127,7 +136,7 @@ EXPECTED_EXAMPLE = {
     "upcomingBillsTotal": None,
     "leaks": [],
     "leaksMonthlyTotal": None,
-    "algorithmVersion": "dashboard-1.0",
+    "algorithmVersion": "dashboard-1.1",
 }
 
 
