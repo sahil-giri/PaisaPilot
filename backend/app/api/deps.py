@@ -1,4 +1,6 @@
+from dataclasses import dataclass
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -6,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.core.security import InvalidTokenError, decode_access_token
-from app.db.session import get_db
+from app.db.session import get_calculation_db, get_db
 from app.models.user import User
 from app.services.auth_service import get_active_user
 
@@ -36,6 +38,22 @@ def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+@dataclass(frozen=True)
+class CalculationContext:
+    db: Session
+    user_id: UUID
+
+
+def get_calculation_context(
+    db: Annotated[Session, Depends(get_calculation_db)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> CalculationContext:
+    return CalculationContext(db, get_current_user(db, credentials).id)
+
+
+CurrentCalculation = Annotated[CalculationContext, Depends(get_calculation_context)]
 
 
 def _query_aliases(dependant) -> set[str]:

@@ -13,6 +13,7 @@ from app.api.v1 import (
     profile,
     recurring,
     reference,
+    simulations,
     statement_imports,
     transactions,
 )
@@ -31,3 +32,4 @@ api_router.include_router(budgets.router)
 api_router.include_router(insights.router)
 api_router.include_router(forecast.router)
 api_router.include_router(health_score.router)
+api_router.include_router(simulations.router)

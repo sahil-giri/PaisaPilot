@@ -181,10 +181,7 @@ def forecast(
             )
             for f in forecasts
         ],
-        confidence=ConfidenceOut(
-            level=conf.level,
-            checks=[CheckOut(code=c.code, met=c.met, message=c.message) for c in conf.checks],
-        ),
+        confidence=confidence_response(conf),
         accuracy=None
         if accuracy is None
         else AccuracyOut(
@@ -208,9 +205,14 @@ def forecast(
     )
 
 
-def cashflow(db: Session, user_id: UUID, days: int, as_of: date | None = None) -> CashflowResponse:
-    data = load_finance(db, user_id, as_of or today_ist())
-    balance = engine.liquid_balance(data.accounts, data.records, data.as_of)
+def confidence_response(conf: engine.Confidence) -> ConfidenceOut:
+    return ConfidenceOut(
+        level=conf.level,
+        checks=[CheckOut(code=c.code, met=c.met, message=c.message) for c in conf.checks],
+    )
+
+
+def require_opening_balance(balance: engine.LiquidBalance) -> Decimal:
     if balance.total is None:
         raise AppError(
             422,
@@ -219,22 +221,39 @@ def cashflow(db: Session, user_id: UUID, days: int, as_of: date | None = None) -
             "to project your cash flow",
             {"accountsWithoutBalance": balance.accounts_without_balance},
         )
+    return balance.total
+
+
+def cashflow(db: Session, user_id: UUID, days: int, as_of: date | None = None) -> CashflowResponse:
+    data = load_finance(db, user_id, as_of or today_ist())
+    balance = engine.liquid_balance(data.accounts, data.records, data.as_of)
+    opening = require_opening_balance(balance)
     history = engine.active_months(data.records, engine.history_months(data.as_of))
     baseline = engine.variable_baseline(data.records, history, data.tracked)
     projection = engine.project(
-        balance.total,
+        opening,
         data.tracked,
         baseline,
         data.as_of + timedelta(days=1),
         data.as_of + timedelta(days=days),
     )
     threshold, source = _threshold(data, history)
+    return cashflow_response(data.as_of, balance, projection, threshold, source)
+
+
+def cashflow_response(
+    as_of: date,
+    balance: engine.LiquidBalance,
+    projection: engine.Projection,
+    threshold: Decimal,
+    source: str,
+) -> CashflowResponse:
     minimum = projection.minimum
     first_low = projection.first_below(threshold)
     return CashflowResponse(
-        as_of=data.as_of,
+        as_of=as_of,
         algorithm_version=engine.ALGORITHM_VERSION,
-        days=days,
+        days=len(projection.days),
         starting_balance=balance.total,
         ending_balance=projection.days[-1].balance,
         low_balance_threshold=quantize_money(threshold),

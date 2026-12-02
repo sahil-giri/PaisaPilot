@@ -394,15 +394,19 @@ def _per_day(monthly: Decimal, d: date) -> Decimal:
     return (monthly / days).quantize(Decimal("0.01"), ROUND_HALF_UP)
 
 
-def project(
-    start_balance: Decimal,
+@dataclass(frozen=True)
+class DailyFlows:
+    day: date
+    flows: Flows
+
+
+def daily_flows(
     tracked: Sequence[TrackedPayment],
     baseline: Flows,
     first_day: date,
     last_day: date,
-) -> Projection:
-    """Day by day from first_day to last_day: recurring payments on their due dates, plus the
-    variable baseline spread evenly over each month (rounded to paise per day)."""
+) -> Iterable[DailyFlows]:
+    """Scheduled flows plus each separately rounded daily variable amount."""
     dues: dict[date, list[TrackedPayment]] = {}
     for p in tracked:
         if p.is_active and p.txn_type in FLOW_TYPES:
@@ -410,18 +414,38 @@ def project(
                 p.frequency, p.start_date, p.day_of_month, first_day, last_day, p.end_date
             ):
                 dues.setdefault(d, []).append(p)
-    balance, out, d = start_balance, Projection(), first_day
+    d = first_day
     while d <= last_day:
-        inflow = _per_day(baseline.income, d)
-        outflow = _per_day(baseline.expenses, d) + _per_day(baseline.investments, d)
+        amounts = {
+            TxnType.INCOME: _per_day(baseline.income, d),
+            TxnType.EXPENSE: _per_day(baseline.expenses, d),
+            TxnType.INVESTMENT: _per_day(baseline.investments, d),
+        }
         for p in dues.get(d, []):
-            if p.txn_type == TxnType.INCOME:
-                inflow += p.amount
-            else:
-                outflow += p.amount
-        balance = balance + inflow - outflow
-        out.days.append(
-            Day(d, quantize_money(inflow), quantize_money(outflow), quantize_money(balance))
+            amounts[p.txn_type] += p.amount
+        yield DailyFlows(
+            d, Flows(amounts[TxnType.INCOME], amounts[TxnType.EXPENSE], amounts[TxnType.INVESTMENT])
         )
         d += timedelta(days=1)
+
+
+def project_flows(start_balance: Decimal, flows: Iterable[DailyFlows]) -> Projection:
+    balance, out = start_balance, Projection()
+    for day in flows:
+        inflow = day.flows.income
+        outflow = day.flows.expenses + day.flows.investments
+        balance = balance + inflow - outflow
+        out.days.append(
+            Day(day.day, quantize_money(inflow), quantize_money(outflow), quantize_money(balance))
+        )
     return out
+
+
+def project(
+    start_balance: Decimal,
+    tracked: Sequence[TrackedPayment],
+    baseline: Flows,
+    first_day: date,
+    last_day: date,
+) -> Projection:
+    return project_flows(start_balance, daily_flows(tracked, baseline, first_day, last_day))

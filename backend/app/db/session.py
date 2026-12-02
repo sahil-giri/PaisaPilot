@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 
 from fastapi import Request
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -76,3 +76,17 @@ def get_db(request: Request) -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+def get_calculation_db() -> Iterator[Session]:
+    """One read-only snapshot for calculation POSTs, including their user lookup."""
+    engine = get_engine()
+    if engine is None:
+        raise AppError(503, "DATABASE_NOT_CONFIGURED", "Database is not configured")
+    with _session_factory(engine)() as session:
+        session.begin()
+        try:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            yield session
+        finally:
+            session.rollback()
