@@ -1,6 +1,7 @@
 # PaisaPilot API contract
 
-Audience: frontend (Sahil). Status: **Phase 1** (financial data foundation), wire format v1.1.
+Audience: frontend (Sahil). Status: **Phase 1** (financial data foundation) plus the dashboard
+overview (contract v0.3), wire format v1.1.
 Everything documented here is implemented. Endpoints under **Planned** may still change.
 Frontend migration notes: [`FRONTEND_INTEGRATION.md`](FRONTEND_INTEGRATION.md).
 
@@ -23,7 +24,7 @@ Live interactive docs: `http://localhost:8000/docs` · OpenAPI JSON: `/openapi.j
 | Auth | `Authorization: Bearer <accessToken>` from `POST /auth/login`. No cookies. Every Phase 1 endpoint except register/login requires it. |
 | Token lifetime | `expiresIn` seconds (default 3600). On `401`, send the user to login. No refresh token yet. |
 | **Money** | **Decimal strings** in INR with exactly 2 places: `"12500.00"`. Never JS numbers. Requests may send strings (preferred) or integers; floats are rejected with `422`. No `₹` sign or commas. For display: `new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(Number(amount))` is fine; **don't do arithmetic** on `Number(amount)` (ask the backend for totals). |
-| **Ratios** | **JSON numbers from 0 to 1** with at most 4 decimals: `0.2856` means 28.56 %. Used for `savingsRate` and `share`. Display with `(ratio * 100).toFixed(1) + "%"`. `savingsRate` is `null` when there is no income and is **negative when spending exceeds income** (e.g. `-0.3`); it never exceeds 1. `share` is always 0–1 and the shares in one response sum to exactly 1 at 4-decimal precision. |
+| **Ratios** | **JSON numbers from 0 to 1** with at most 4 decimals: `0.2856` means 28.56 %. Used for `savingsRate` and `share`. Display with `(ratio * 100).toFixed(1) + "%"`. `savingsRate` is `null` when there is no income and is **negative when spending exceeds income** (e.g. `-0.3`); it never exceeds 1. `share` is always 0–1. Each share is rounded to 4 decimals, so the shares in one response sum to **approximately 1** and may differ slightly because of rounding. |
 | Transaction amounts | Always **positive**. Direction comes from `txnType`. |
 | Dates | ISO 8601. Dates `"2026-12-02"`; months `"2026-12"`; timestamps UTC `"2026-12-02T09:30:00Z"`. "Today" and "current month" are computed in **India Standard Time**. |
 | IDs | UUID strings. |
@@ -397,7 +398,7 @@ All figures are computed by deterministic Python code with `Decimal`; no AI is i
 | `netSavings` | `totalIncome − totalExpenses` |
 | `netCashFlow` | `totalIncome − totalExpenses − totalInvestments` (cash left after investing) |
 | `savingsRate` | Ratio `netSavings ÷ totalIncome`, rounded half-up to 4 decimals; `null` if income is 0; negative when overspending; never above 1 |
-| `share` | Ratio of a category's total to the total for that `txnType`; 0–1; sums to exactly 1 |
+| `share` | Ratio of a category's total to the total for that `txnType`; 0–1; rounded to 4 decimals, so shares sum to approximately 1 (small rounding differences are possible) |
 
 Period defaults for `summary` and `categories`: no dates → 1st of the current month (IST) to
 today; only `dateTo` → 1st of that month to `dateTo`; only `dateFrom` → `dateFrom` to today.
@@ -436,8 +437,9 @@ transfer) and the ₹15,000 SIP are **not** in `totalExpenses`.
 
 ### `GET /api/v1/analytics/categories`
 Query: `dateFrom`, `dateTo`, `txnType` (default `expense`).
-Items are ordered by total desc. `share` values sum to exactly 1 (largest-remainder rounding),
-so they are safe for pie/donut charts. Uncategorised transactions appear as
+Items are ordered by total desc. `share` values are rounded to 4 decimals and sum to
+**approximately 1**; small rounding differences are possible. For charts that must fill 100%,
+scale by the actual sum of the shares. Uncategorised transactions appear as
 `{"categoryId": null, "slug": "uncategorised", "name": "Uncategorised", ...}`.
 
 `GET /api/v1/analytics/categories?dateFrom=2026-11-01&dateTo=2026-11-30` (demo data):
@@ -486,6 +488,144 @@ returned with `"0.00"` values and `savingsRate: null`. The current month is part
   "algorithmVersion": "1.1"
 }
 ```
+
+---
+
+## Dashboard
+
+### `GET /api/v1/dashboard/overview`
+Everything the dashboard shows, in one call (contract v0.3). Implemented.
+
+| | |
+|---|---|
+| Auth | **Required:** `Authorization: Bearer <accessToken>`. Only the logged-in user's data is used. |
+| Query parameters | **None.** Any parameter returns `422 UNKNOWN_QUERY_PARAMETER` with `"allowed": []`. |
+| "Today" and "this month" | India Standard Time. `thisMonth` covers the 1st of the current month up to and including `asOf` (month to date). |
+| Success | `200 OK` |
+
+#### How each transaction type counts this month
+
+| Transaction type | `income` | `expenses` | `investments` | `netSurplusThisMonth` |
+|---|---|---|---|---|
+| `income` (salary, freelance, interest…) | counted | — | — | added |
+| `expense` (rent, EMI, groceries, bills…) | — | counted | — | subtracted |
+| `investment` (SIP, stocks, FD, PPF/EPF/NPS, gold) | — | **excluded** | counted | **not subtracted** |
+| `transfer` (between own accounts, credit-card bill payments) | excluded | excluded | excluded | no effect |
+
+**`netSurplusThisMonth` = `thisMonth.income − thisMonth.expenses`.** It's the surplus
+**before investments**, not the cash actually left over. Investments (including SIPs) are
+reported separately in `thisMonth.investments` and are **not** subtracted. `savingsRate` is
+`netSurplusThisMonth ÷ income` on the same basis, so it's a surplus rate.
+
+#### Response fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `asOf` | date | Today in IST, the date the figures are calculated for |
+| `currency` | `"INR"` | Always `"INR"` |
+| `availability.healthScore` | boolean | `false` until Phase 2 |
+| `availability.upcomingBills` | boolean | `false` until real users can manage recurring payments through the API (for **all** users, demo accounts included) |
+| `availability.leaks` | boolean | `false` until Phase 2 |
+| `healthScore` | object \| `null` | Always `null` until Phase 2. Future shape: `{score: 0–100, band: "critical"\|"fragile"\|"steady"\|"strong", changeFromLastMonth: integer\|null, factors: [{id, label, score, note}]}` |
+| `thisMonth.month` | `"YYYY-MM"` | Current month |
+| `thisMonth.income` | money (≥ 0) | Income transactions, month to date |
+| `thisMonth.expenses` | money (≥ 0) | **Non-investment** expenses, month to date. Excludes investments and transfers. |
+| `thisMonth.investments` | money (≥ 0) | Investment outflows month to date, **including SIPs**. Not part of `expenses`. |
+| `thisMonth.savingsRate` | ratio \| `null` | `netSurplusThisMonth ÷ income`. `null` when income is 0; negative when overspending; never above 1. |
+| `netSurplusThisMonth` | money (may be negative) | `income − expenses`. Surplus before investments, **not** cash remaining. |
+| `cashflow[]` | array of 6 | Oldest first, ending with the current (partial) month. Each: `{month, income, expenses}`; `expenses` excludes investments. Months with no activity show `"0.00"`. |
+| `spendingByCategory[]` | array | This month's non-investment expense categories with spending, largest first. Each: `{categoryId, category, amount, share, changeVsLastMonth}`. |
+| `spendingByCategory[].categoryId` | UUID \| `null` | `null` for "Uncategorised". Use as the React key. |
+| `spendingByCategory[].share` | ratio 0–1 | Rounded to 4 decimals; shares sum to **approximately 1** (small rounding differences are possible). |
+| `spendingByCategory[].changeVsLastMonth` | ratio \| `null` | This month so far vs. the same days last month (end day capped at that month's length). `null` when last month had no spending in that category. Can exceed 1 or be negative. |
+| `upcomingBills[]` | array | Always `[]` while `availability.upcomingBills` is `false` |
+| `upcomingBillsTotal` | money \| `null` | `null` while `availability.upcomingBills` is `false` |
+| `leaks[]` | array | Always `[]` until Phase 2 |
+| `leaksMonthlyTotal` | money \| `null` | `null` until Phase 2 |
+| `algorithmVersion` | string | `"dashboard-1.0"` |
+
+Money values are 2-decimal strings; ratios are JSON numbers rounded half-up to 4 decimals
+(`0.454` is the same as `0.4540`).
+
+**Future upcoming bill shape** (not returned while `availability.upcomingBills` is `false`):
+`{id: "<recurringPaymentId>:<dueDate>", recurringPaymentId, name, kind: "rent"|"emi"|"sip"|"bill"|"subscription"|"insurance"|"other", dueDate, amount, amountIsEstimate, status: "overdue"|"due_soon"|"scheduled"}`.
+Status rules when enabled: `overdue` = due date passed and no linked payment; `due_soon` =
+due between today and today + 7 (inclusive); `scheduled` = due between today + 8 and
+today + 30.
+
+**Future money leak shape** (Phase 2): `{id, title, description, kind: "subscription"|"fees"|"interest"|"duplicate"|"other", estimatedMonthlyLoss}`.
+
+#### Empty states
+
+| Situation | Response | Suggested display |
+|---|---|---|
+| Bills not available (all users in v1) | `upcomingBills: []`, `upcomingBillsTotal: null`, `availability.upcomingBills: false` | "Upcoming payments are coming soon", **not** "no payments due" |
+| Leaks not built yet | `leaks: []`, `leaksMonthlyTotal: null`, `availability.leaks: false` | "Leak detection is coming soon" |
+| Health score not built yet | `healthScore: null`, `availability.healthScore: false` | "Health score is coming soon" |
+| Brand-new user | All money `"0.00"`, `savingsRate: null`, 6 zero months, empty lists | Normal empty states |
+
+#### Example
+
+Fictional figures, `asOf` 20 Nov 2026. Expenses ₹65,517.40 exclude the ₹15,000.00 SIP;
+net surplus ₹1,20,000 − ₹65,517.40 = ₹54,482.60 (investments not subtracted); savings rate
+0.454. A backend test (`tests/test_dashboard_engine.py`, `EXPECTED_EXAMPLE`) reproduces this
+response exactly.
+
+<!-- dashboard-overview-example: must equal EXPECTED_EXAMPLE in backend/tests/test_dashboard_engine.py -->
+```json
+{
+  "asOf": "2026-11-20",
+  "currency": "INR",
+  "availability": { "healthScore": false, "upcomingBills": false, "leaks": false },
+  "healthScore": null,
+  "thisMonth": {
+    "month": "2026-11",
+    "income": "120000.00",
+    "expenses": "65517.40",
+    "investments": "15000.00",
+    "savingsRate": 0.454
+  },
+  "netSurplusThisMonth": "54482.60",
+  "cashflow": [
+    { "month": "2026-06", "income": "120000.00", "expenses": "96964.32" },
+    { "month": "2026-07", "income": "120000.00", "expenses": "89980.95" },
+    { "month": "2026-08", "income": "120000.00", "expenses": "90040.75" },
+    { "month": "2026-09", "income": "120000.00", "expenses": "96052.15" },
+    { "month": "2026-10", "income": "120000.00", "expenses": "101098.57" },
+    { "month": "2026-11", "income": "120000.00", "expenses": "65517.40" }
+  ],
+  "spendingByCategory": [
+    { "categoryId": "498d397d-1efb-5ecd-bd88-4edb899dbc19", "category": "Loan EMI", "amount": "32500.00", "share": 0.496, "changeVsLastMonth": 0 },
+    { "categoryId": "5b89fc46-14ab-5d1c-970c-cd038454597b", "category": "Rent", "amount": "28000.00", "share": 0.4274, "changeVsLastMonth": 0 },
+    { "categoryId": "fb4946a6-9612-5b42-8af1-d5b1fa0562ae", "category": "Groceries", "amount": "2146.40", "share": 0.0328, "changeVsLastMonth": -0.1094 },
+    { "categoryId": "a207ac7c-dfc4-57e8-9305-fa5b91341086", "category": "Food Delivery", "amount": "1572.00", "share": 0.024, "changeVsLastMonth": 0.3322 },
+    { "categoryId": "c45dc568-65c6-57de-aa11-1a99fdcde58f", "category": "Shopping", "amount": "1299.00", "share": 0.0198, "changeVsLastMonth": null }
+  ],
+  "upcomingBills": [],
+  "upcomingBillsTotal": null,
+  "leaks": [],
+  "leaksMonthlyTotal": null,
+  "algorithmVersion": "dashboard-1.0"
+}
+```
+
+#### Errors
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `NOT_AUTHENTICATED` | No token, or an invalid or expired one (also sends `WWW-Authenticate: Bearer`). Clear the cookie and go to `/login`. |
+| 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
+| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable. Show "service is starting, try again". |
+| 500 | `INTERNAL_ERROR` | Unexpected failure |
+
+```json
+{ "error": { "code": "NOT_AUTHENTICATED", "message": "Invalid or expired token", "details": null } }
+```
+```json
+{ "error": { "code": "UNKNOWN_QUERY_PARAMETER", "message": "Unknown query parameter(s): month", "details": { "unknown": ["month"], "allowed": [] } } }
+```
+
+Display labels for these fields are in [`FRONTEND_INTEGRATION.md`](FRONTEND_INTEGRATION.md).
 
 ---
 
@@ -552,8 +692,7 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 | Phase | Endpoints |
 |---|---|
-| 1.x (next) | `GET /dashboard/overview`: one call shaped for the dashboard (see [`FRONTEND_INTEGRATION.md`](FRONTEND_INTEGRATION.md)) |
-| later in 1.x | Accounts create/edit, custom categories, `GET/PUT /profile`, goals and budgets CRUD, `POST /transactions/import` (CSV) |
+| later in 1.x | Accounts create/edit, custom categories, `GET/PUT /profile`, goals and budgets CRUD, recurring payments CRUD (which turns on dashboard `upcomingBills`), `POST /transactions/import` (CSV) |
 | 2 | `GET /health-score`, `GET /health-score/history`, `GET /leaks`, `PATCH /leaks/{id}`, `GET /calendar?month=YYYY-MM` + events CRUD |
 | 3 | `GET /forecast?months=6`, `GET /stress-test/scenarios`, `POST /stress-test`, `POST /simulations/what-if`, `GET /simulations/{id}` |
 | 4 | `POST /copilot/chat`, `GET /copilot/conversations` |
@@ -562,6 +701,7 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 | Date | Change |
 |---|---|
+| 2026-12-02 | **Dashboard overview (contract v0.3):** `GET /api/v1/dashboard/overview` implemented, with `thisMonth.investments`, `netSurplusThisMonth` (before investments), `changeVsLastMonth`, and `availability` flags; health score, upcoming bills and leaks are not available yet. Category `share` wording changed: shares sum to **approximately** 1 (rounding), no longer documented as exactly 1. |
 | 2026-12-02 | **Wire format v1.1 (breaking):** every JSON key and query parameter is now camelCase; `savingsRate` and category `share` (renamed from `share_percent`) are numeric ratios 0–1 instead of percent strings; unknown query parameters return `422 UNKNOWN_QUERY_PARAMETER`; `algorithmVersion` is `1.1`. Money is unchanged (2-place decimal strings). |
 | 2026-12-02 | Phase 1: transactions CRUD with pagination/filters, categories, accounts, analytics (summary, categories, trends), dev-only demo data. |
 | 2026-12-02 | Phase 0: conventions, error envelope, health, register/login/me. |

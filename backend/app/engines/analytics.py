@@ -142,7 +142,10 @@ class CategorySpend:
 
 
 def allocate_shares(amounts: list[Decimal]) -> list[Decimal]:
-    """Each amount's share of the total as a ratio with 4 decimals; always sums to exactly 1.
+    """Each amount's share of the total as a ratio with 4 decimals.
+
+    Currently allocated so the 4-decimal shares sum to 1; the API contract only promises
+    approximately 1, so callers and clients must not rely on an exact total.
 
     Largest-remainder method on ten-thousandths; ties go to the earlier item, so callers
     control tie-breaking by ordering the input.

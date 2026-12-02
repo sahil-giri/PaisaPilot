@@ -64,6 +64,23 @@ def _positive(value: Decimal) -> Decimal:
 
 PositiveMoney = Annotated[Money, AfterValidator(_positive)]
 
+
+def _non_negative(value: Decimal) -> Decimal:
+    if value < 0:
+        raise ValueError("amount cannot be negative")
+    return value
+
+
+# Money that can never be negative (totals such as income or investments): same 2-place
+# string on the wire, but the JSON schema pattern has no minus sign.
+NonNegativeMoney = Annotated[
+    Decimal,
+    BeforeValidator(parse_money),
+    AfterValidator(_non_negative),
+    PlainSerializer(format_money, return_type=str, when_used="json"),
+    WithJsonSchema({"type": "string", "pattern": r"^\d{1,12}\.\d{2}$", "examples": ["12500.00"]}),
+]
+
 # Ratios (response-only): JSON number with up to 4 decimals, 0.2856 = 28.56 %.
 Ratio = Annotated[
     Decimal,

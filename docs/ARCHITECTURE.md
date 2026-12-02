@@ -86,7 +86,8 @@ through `app/services/demo.py`, which:
 |---|---|
 | 0 ✅ | Scaffold, config, DB, Alembic, auth, health, CI, docs |
 | 1 ✅ | Models for profile/accounts/categories/transactions/recurring/goals/budgets; transactions CRUD; categories and accounts (read); analytics; demo data |
-| 1.x | Accounts/goals/budgets/profile CRUD, custom categories, CSV import, dashboard |
+| 1.x ✅ (partial) | Dashboard overview `GET /api/v1/dashboard/overview` (contract v0.3; health score, bills and leaks reported as not yet available) |
+| 1.x | Accounts/goals/budgets/profile CRUD, recurring payments CRUD (turns on dashboard bills), custom categories, CSV import |
 | 2 | Financial Health Score, Money Leak Detector, Financial Calendar |
 | 3 | Forecasting, Stress Testing, Digital Twin / what-if |
 | 4 | AI Financial Copilot (Claude API, tool use over engines) |
