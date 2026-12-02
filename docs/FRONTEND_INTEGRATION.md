@@ -1,38 +1,29 @@
-# Frontend ↔ backend integration notes
+# Frontend ? backend integration notes
 
-For: Sahil (frontend) · From: Madhav (backend) · Updated: 2026-12-02
-Contract: [`API_CONTRACT.md`](API_CONTRACT.md) (wire format v1.1, dashboard contract v0.3,
-Phase 2 M0 contract v0.2: profile and accounts)
+For Sahil and Madhav. [API Contract v0.5](API_CONTRACT.md) defines the wire format.
+The dashboard continues to use contract v0.4.
 
-This compares the frontend (merged into `backend/core` from `origin/main` `e7c947d`) with the
-backend. **The backend team has not changed any `frontend/` files.** Everything under "Needed on
-the frontend" is for Sahil to make.
+## Current integration and local setup
 
-> **Decision (2026-12-02):** the frontend adapts to the backend contract. No compatibility
-> endpoints or aliases will be added. `API_CONTRACT.md` and this file are the source of truth.
+- Keep the existing Next.js login, registration, sign-out, and private navigation.
+  The server actions call FastAPI, and Next.js stores the JWT in an HttpOnly
+  cookie. The shared server-only API client reads it and adds the bearer header
+  when making private requests. Browser JavaScript should never receive the JWT.
+- Private navigation and private operations check the session. A private API
+  response with HTTP 401 redirects to `/login?expired=1`. Sign-out clears the
+  session cookie. There is no refresh-token flow.
+- The dashboard overview, accounts list, and profile read already use the live
+  backend. Keep the dashboard loading, empty, and error behavior and the
+  existing Phase 1 UI.
+- Start FastAPI and Next.js using the project READMEs. Next.js defaults to
+  `http://localhost:8000/api/v1`. Set the server-side `PAISAPILOT_API_BASE_URL`
+  if the backend runs elsewhere. Calls from the Next.js server do not require
+  browser CORS configuration.
+- Read API errors from `error.code` in the JSON envelope. Handle HTTP 204 without
+  parsing JSON. Use decimal strings for money, converting to numbers for display
+  and charts as needed.
 
-## Required changes for `frontend/latest` (audit of `8768a54`, 2026-12-02)
-
-Checked against `origin/frontend/latest` @ `8768a54`. All paths are under
-`NEXT_PUBLIC_API_BASE_URL` = `http://localhost:8000/api/v1` (local backend).
-
-**1. Authentication (blocks everything else).** No service sends a token today, so every call
-except login returns `401 NOT_AUTHENTICATED`.
-- Login: `POST /auth/login` with `{"email", "password"}` → `{"accessToken", "tokenType": "bearer", "expiresIn": 3600}`.
-  New users: `POST /auth/register` with `{"email", "password", "fullName"}` (201), then log in.
-- Send `Authorization: Bearer <accessToken>` on every other request (store it server-side in an
-  httpOnly cookie; on `401` clear it and go to `/login`). No refresh token.
-
-**2. `lib/api/client.ts`.**
-- Errors are `{"error": {"code", "message", "details"}}` (not `{detail}`); expose `error.code`.
-- `DELETE` returns `204` with no body: don't call `response.json()` for 204.
-- Send `Content-Type: application/json` with `JSON.stringify` bodies on POST/PATCH/PUT.
-- Unknown query parameters are rejected with `422 UNKNOWN_QUERY_PARAMETER`; only send the
-  parameters listed below.
-
-**3. Money.** Every amount is a decimal string (`"85732.47"`), never a number: change
-`Rupees = number` to `string`; use `Number()` only for display and chart heights; never add or
-subtract money in the browser.
+## Phase 2 route wiring
 
 **4. `services/transactions.ts` → `GET /transactions`.**
 | Frontend sends now | Must send |
@@ -78,24 +69,6 @@ Map `estimatedMonthlyLoss` ← `amount`; annual loss = `amount` × 12 only where
 `countsTowardTotal` is true; there is no `severity`, `suggestion` or `evidence` (use
 `description` and `transactionIds`). Show possible duplicates separately; never add them to the loss total.
 
-**8. `services/dashboard.ts` → `GET /dashboard/overview`.** Update the type to contract v0.3
-(section below): money strings, `healthScore: … | null`, `availability`, `currency`,
-`thisMonth.investments`, `netSurplusThisMonth`, `upcomingBillsTotal`, `leaksMonthlyTotal`,
-`algorithmVersion`, nullable `changeVsLastMonth`.
-
-**9. New screens available** (not used yet): profile and accounts (M0), recurring payments
-(M1), budgets and insights (M2/M3), forecast and health score (M4/M5): types and endpoints in
-the sections below.
-
-**10. Config.** `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1`,
-`NEXT_PUBLIC_USE_MOCKS=false`. The backend allows browser calls only from origins in its
-`CORS_ORIGINS`; Madhav adds `http://localhost:3001` there (calls made from the Next server are
-not affected by CORS).
-
-> M1–M5 endpoints exist on `backend/core` in Madhav's working tree and will be pushed after
-> approval; until then they are not on GitHub. The local backend also needs a database at
-> migration `0003` (Madhav is arranging this).
-
 ## Already compatible
 
 | Frontend | Backend |
@@ -112,7 +85,10 @@ not affected by CORS).
 
 Full definition, example and errors: [API_CONTRACT.md → Dashboard](API_CONTRACT.md#dashboard).
 
-### TypeScript interface (contract v0.3)
+### TypeScript interface (contract v0.4)
+
+v0.4 (`dashboard-1.1`) is v0.3 plus `availability.reasons` and `leaks[].basis`; the three Phase 2
+sections now carry real data. **Please review and sign off these changes.**
 
 Suggested replacement for the dashboard types in `frontend/src/types/finance.ts`:
 
@@ -179,16 +155,22 @@ export interface UpcomingBill {
 }
 
 export type LeakKind = "subscription" | "fees" | "interest" | "duplicate" | "other";
-/** Phase 2 — leaks is always [] in v1. */
+export type LeakBasis = "actual_cost_change" | "actual_cost" | "possible_duplicate_charge";
 export interface MoneyLeak {
   id: string; title: string; description: string; kind: LeakKind;
-  estimatedMonthlyLoss: Rupees;
+  estimatedMonthlyLoss: Rupees;   // for possible duplicates: the possible extra charge
+  basis: LeakBasis;               // v0.4
 }
 
 export interface DashboardAvailability {
-  healthScore: boolean;   // false until Phase 2
-  upcomingBills: boolean; // false until recurring-payment APIs exist
-  leaks: boolean;         // false until Phase 2
+  healthScore: boolean;   // the score has at least 3 measurable factors
+  upcomingBills: boolean; // at least one active tracked recurring payment
+  leaks: boolean;         // at least 2 full months of history
+  reasons: {              // v0.4: why a flag is false (null when true)
+    healthScore: "insufficient_data" | null;
+    upcomingBills: "no_tracked_recurring_payments" | null;
+    leaks: "insufficient_history" | null;
+  };
 }
 
 export interface DashboardOverview {
@@ -204,9 +186,9 @@ export interface DashboardOverview {
   spendingByCategory: CategorySpend[];
   upcomingBills: UpcomingBill[];       // [] while unavailable
   upcomingBillsTotal: Rupees | null;   // null while unavailable
-  leaks: MoneyLeak[];                  // [] until Phase 2
-  leaksMonthlyTotal: Rupees | null;    // null until Phase 2
-  algorithmVersion: string;
+  leaks: MoneyLeak[];                  // [] while unavailable
+  leaksMonthlyTotal: Rupees | null;    // actual costs only; null while unavailable
+  algorithmVersion: string;            // "dashboard-1.1"
 }
 ```
 
@@ -214,7 +196,7 @@ export interface DashboardOverview {
 
 | Field | When it's `null` or unusual | Suggested handling |
 |---|---|---|
-| `healthScore` | Always `null` until Phase 2 | "Health score is coming soon" card. `health-score-card.tsx:9` reads `health.band`, so it will crash on `null` without a guard. |
+| `healthScore` | `null` when fewer than 3 factors can be measured | "Add more data" card (details from `GET /health-score`). `health-score-card.tsx:9` reads `health.band`, so it will crash on `null` without a guard. |
 | `thisMonth.savingsRate` | `null` when income is 0; negative when overspending | Show "—" for `null` (not `formatPercent(null)` = "0%") |
 | `netSurplusThisMonth` | Negative when spending exceeds income | "Spending exceeded income by ₹…" in the loss colour, not green |
 | `spendingByCategory[].changeVsLastMonth` | `null` when last month had no spending in that category; can exceed 1 | "New this month" for `null` (not "No change"); show values above 100 % as they are |
@@ -227,11 +209,11 @@ Check `availability` before deciding what an empty list means:
 
 | `availability.x` | List | Show |
 |---|---|---|
-| `false` | `[]` | "Coming soon" (the feature isn't built yet) |
+| `false` | `[]` | Explain using `availability.reasons`: `no_tracked_recurring_payments` → "Confirm your recurring payments"; `insufficient_history` → "Not enough history yet"; `insufficient_data` → "Add more data" |
 | `true` | `[]` | "Nothing to show" (e.g. "No payments due in the next 30 days", "No money leaks found") |
 | `true` | non-empty | The list, and the backend's total |
 
-In v1 all three flags are `false` for every user, demo accounts included.
+In v0.4 the flags reflect each user's data. Show `leaksMonthlyTotal` as the money leaking each month; possible duplicates (`basis: "possible_duplicate_charge"`) are listed but not in that total.
 
 ### Labels (D15, approved)
 
@@ -580,66 +562,27 @@ Suggested screens:
 5. Errors: `409 BUDGET_ALREADY_EXISTS` → "A budget for this category and month exists" (link
    to `details.budgetId`); `422 CATEGORY_NOT_EXPENSE`; `422 INVALID_MONTH` from the month picker.
 
-## Needed on the frontend (all endpoints)
-
-1. **Authentication (server-side).**
-   - The dashboard data is fetched in an async **server component** (`dashboard-content.tsx:18`), so the token can't live in browser `localStorage`.
-   - Suggested pattern:
-     1. A `/login` page whose server action calls `POST /api/v1/auth/login`.
-     2. Store `accessToken` in an **httpOnly, Secure, SameSite=Lax cookie** that expires after `expiresIn` (3600 s, no refresh token yet).
-     3. In `apiFetch`, read the cookie with `cookies()` and send `Authorization: Bearer <accessToken>`.
-     4. On `401`, clear the cookie and redirect to `/login`. Add a logout action.
-   - Every endpoint except register/login requires the token. CORS isn't involved for server-side calls.
-
-2. **Money type: `Rupees = number` → `string`.**
-   - The backend sends money as decimal strings like `"85732.47"`.
-   - Never add, subtract or sum money in the browser. Use the backend's totals (`netSurplusThisMonth`, `upcomingBillsTotal`, `leaksMonthlyTotal`).
-
-3. **Error body.**
-   - `client.ts:36-39` assumes FastAPI's default `{detail: …}`. The backend sends `{"error": {"code", "message", "details"}}`.
-   - Put `error.code` and `error.message` on `ApiError`, and branch on `code`:
-     - `401`: go to login
-     - `503` (`DATABASE_UNAVAILABLE`): "service is starting, try again"
-     - `422`: show field errors from `details[].field`
-
-4. **DELETE returns `204 No Content`.** `apiFetch` (`client.ts:42`) always calls `response.json()`, which throws on an empty body. Add `if (response.status === 204) return undefined as T;`
-
-5. **JSON requests.** For POST/PATCH, send `Content-Type: application/json` and use `JSON.stringify` on the body (camelCase keys, money as strings).
-
-6. **Query parameters must be camelCase** (`dateFrom`, `pageSize`, `categoryId`, ...). Unknown ones are rejected with `422 UNKNOWN_QUERY_PARAMETER`, never silently ignored. The dashboard takes **no** query parameters.
-
-7. **Timeout.** Neon may take a few seconds to wake after a period of no use. Keep the 10 s timeout, but show a retry state on timeout.
-
-8. **Switch off mocks** (`NEXT_PUBLIC_USE_MOCKS=false` in `.env.local`) once items 1–3 and the dashboard component changes are done. The "Sample data" badge hides itself.
-
 ## Remaining integration tasks
 
-**Sahil (frontend):**
-1. Authentication with an httpOnly cookie, sending the token from the Next server, `401` → login.
-2. `Rupees` → `string` and the new dashboard types; remove money arithmetic.
-3. `apiFetch`: error envelope, `204` handling, `Content-Type`.
-4. Dashboard component changes: nullable fields, availability, D15 labels.
-5. Switch off mocks for the dashboard.
-6. Later: transactions and analytics pages on the existing endpoints.
-7. Profile and accounts pages on the M0 endpoints (see "Profile and accounts" above). They need
-   a backend that has migration `0003` applied (not yet on production; see below).
+1. Connect account creation and editing, profile updates, and transaction CRUD
+   using the existing authenticated server client. Select accounts from the
+   signed-in user's account list. The backend derives ownership from the token.
+2. Integrate analytics, Money Leaks, recurring payments, budgets, and forecast
+   using the response shapes above. Preserve null and insufficient-history states.
+   Cash-flow projections need a dated opening balance snapshot.
+3. For CSV import, require Alembic revision `0004` on the intended development
+   database. Forward multipart `FormData` from the Next.js server without setting
+   the Content-Type header manually. Show the preview and any duplicate or
+   transaction-type decisions before confirming. Fetch import history from the
+   server. Follow the exact fields and retry behavior in
+   [CSV statement import](API_CONTRACT.md#csv-statement-import).
+4. Wire single Stress Test requests with `scenario`, compare requests with
+   `scenarios`, and Digital Twin requests to `POST /api/v1/simulations/what-if`.
+   Label dated user-entered snapshots, estimated starting cash, baseline
+   projections, and simulated values distinctly. See the
+   [Stress Test](API_CONTRACT.md#stress-test) and
+   [Digital Twin](API_CONTRACT.md#digital-twin) examples.
 
-**Madhav (backend):**
-1. A separate Neon `dev` branch with demo data for Sahil's local testing, with credentials shared securely (never by chat or git).
-2. Phase 2 M1: recurring-payment APIs are implemented on `backend/core` (not yet committed).
-   The dashboard's `upcomingBills` is switched on in M6.
-3. Apply migration `0003` to production at the release milestone (M7), after approval. Until
-   then the production database is at revision `0002` and the M0 endpoints can't be used
-   against it.
-3. When deploying: add the production frontend origin to `CORS_ORIGINS`.
-
-## Suggested message to Sahil
-
-> Hi Sahil, `GET /api/v1/dashboard/overview` is implemented on `backend/core` (not pushed yet;
-> Madhav will share). It returns your `DashboardOverview` shape with camelCase keys, plus a few
-> agreed changes: money is a decimal string, `healthScore` is `null` until Phase 2, bills and
-> leaks are empty with an `availability` flag saying "coming soon", and there's a new
-> `thisMonth.investments` and `netSurplusThisMonth` (surplus *before* investments, so please
-> don't label it "Saved"). The TypeScript interface, labels and a file-by-file change list are
-> in `docs/FRONTEND_INTEGRATION.md`. The endpoint needs `Authorization: Bearer <accessToken>`,
-> and since the dashboard fetches on the server, the token should live in an httpOnly cookie.
+Batch 3 import verification and Batch 4 read-only snapshot verification passed
+on disposable local PostgreSQL 17. Batch 4 adds no migration. Frontend Phase 2
+wiring and production database verification remain outside those results.

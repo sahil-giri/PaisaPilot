@@ -1,19 +1,55 @@
-# PaisaPilot API contract
+# PaisaPilot API contract v0.5
 
-Audience: frontend (Sahil). Status: **Phase 1** (financial data foundation) plus the dashboard
-overview (contract v0.3) and **Phase 2 M0** (profile, account create/edit and balances; M0
-contract v0.2), wire format v1.1.
-Everything documented here is implemented. Endpoints under **Planned** may still change.
+Audience: Sahil (frontend) and Madhav (backend). **v0.5 is the document version.** Existing
+routes keep the `/api/v1` prefix and their current response shapes, including dashboard
+`algorithmVersion: "dashboard-1.1"`. CSV statement import has a backend implementation.
+Stress Test and Digital Twin are implemented as read-only calculation endpoints.
 Frontend migration notes: [`FRONTEND_INTEGRATION.md`](FRONTEND_INTEGRATION.md).
 
 Live interactive docs: `http://localhost:8000/docs` · OpenAPI JSON: `/openapi.json`
 (you can generate TypeScript types from it, e.g. with `openapi-typescript`).
 
-> **Where the example numbers come from.** Analytics and transaction examples below were
-> produced by the real backend code (`python -m scripts.contract_examples`) over the
-> deterministic demo dataset as of 2 Dec 2026. Load the same demo data into your own account
-> (see [Demo data](#demo-data-development-only)) and you will get these exact figures for
-> November 2026.
+> Examples illustrate the wire format. Some figures come from earlier demo fixtures pinned
+> to 2 Dec 2026. Report dates and fixture balances can produce different figures.
+
+## Implementation status
+
+The test column identifies coverage in the repository. Batch 1.1 previously reported 783
+offline backend tests and two frontend HTTP/browser tests passing. This documentation pass
+did not rerun tests. Targeted Batch 3 and Batch 4 verification passed on a disposable
+local PostgreSQL 17 database at Alembic revision `0004`. Production was not tested.
+The other PostgreSQL entries below identify test files; they do not report passing runs.
+
+| Status | Exact methods and paths | Test coverage |
+|---|---|---|
+| Implemented | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me` | Offline JWT and HTTP coverage in `test_security.py`, `test_authenticated_dashboard.py`; PostgreSQL cases in `test_auth_integration.py` |
+| Implemented | `GET /api/v1/accounts`, `POST /api/v1/accounts`, `PATCH /api/v1/accounts/{account_id}`, `GET /api/v1/profile`, `PUT /api/v1/profile` | Offline in `test_accounts_unit.py`, `test_profile_unit.py`, `test_financial_scope.py`; PostgreSQL cases in `test_m0_integration.py` |
+| Implemented | `GET /api/v1/transactions`, `POST /api/v1/transactions`, `GET /api/v1/transactions/{txn_id}`, `PATCH /api/v1/transactions/{txn_id}`, `DELETE /api/v1/transactions/{txn_id}`, `GET /api/v1/categories` | Offline in `test_transactions_unit.py`, `test_financial_scope.py`; PostgreSQL CRUD and isolation cases in `test_transactions_integration.py` |
+| Implemented | `GET /api/v1/dashboard/overview` | Offline in `test_dashboard_api_unit.py`, `test_dashboard_v04_unit.py`, `test_authenticated_dashboard.py`, `test_financial_scope.py`; PostgreSQL cases in `test_dashboard_integration.py` |
+| Implemented | `GET /api/v1/analytics/summary`, `GET /api/v1/analytics/categories`, `GET /api/v1/analytics/trends` | Offline in `test_analytics_api_unit.py` and `test_financial_scope.py`; PostgreSQL cases in `test_analytics_integration.py` |
+| Implemented | `GET /api/v1/insights/leaks` plus `GET /api/v1/insights/spending`, `GET /api/v1/insights/alerts`, `GET /api/v1/insights/summary` | Offline in `test_insights_api_unit.py`, `test_insights_engine.py`, `test_financial_scope.py`; PostgreSQL cases in `test_m2_m3_integration.py` |
+| Implemented | `GET /api/v1/forecast`, `GET /api/v1/forecast/cashflow`, `GET /api/v1/health-score` | Offline in `test_forecast_health_api_unit.py`, `test_forecast_engine.py`, `test_financial_scope.py`; PostgreSQL cases in `test_m4_m5_integration.py` |
+| Implemented; requires revision `0004` | `POST /api/v1/statement-imports/preview`, `POST /api/v1/statement-imports/{import_id}/confirm`, `GET /api/v1/statement-imports` | Offline HTTP and service coverage in `test_statement_imports.py`. All eight targeted PostgreSQL scenarios passed, including concurrent confirmation and atomic rollback. See [CSV statement import](#csv-statement-import). |
+| Implemented | `POST /api/v1/stress-test`, `POST /api/v1/stress-test/compare`, `POST /api/v1/simulations/what-if` | Offline engine, HTTP, ownership and forecast parity tests. Concurrent-write snapshot verification passed on local PostgreSQL in READ ONLY REPEATABLE READ. |
+
+**Known PostgreSQL test discrepancies from source inspection.** The mixed-account PATCH
+test in `test_m0_integration.py` expects a demo account to remain editable after a real account
+exists. The current service returns `404 ACCOUNT_NOT_FOUND` for the hidden demo account.
+## Sahil's integration handoff
+
+1. Keep the existing Next.js sign-in, server-side bearer client and private page flow. The
+   dashboard, account list and profile read already use live routes.
+2. Wire account creation and edits, then transaction list/create/edit/delete. Use
+   `GET /api/v1/categories` for compatible categories and `GET /api/v1/accounts` for visible
+   accounts. Use a real account for new manual transactions. Treat `204` as an empty response.
+3. Wire Analytics, Money Leaks, and Forecast from the implemented routes above. Use the
+   dashboard availability reasons, show possible duplicate charges separately, and handle
+   a missing cash-flow balance as a setup state.
+4. Wire CSV preview, confirmation and history through authenticated Next.js server requests
+   after migration `0004` is approved and applied to a development database. Start with fresh
+   accounts for real-data trials. Same-account demo-to-real onboarding has the profile and
+   budget conflicts described below. Stress Test and Digital Twin contracts are documented
+   below. Their frontend integration is outside Batch 4 backend work.
 
 ## Conventions
 
@@ -22,7 +58,7 @@ Live interactive docs: `http://localhost:8000/docs` · OpenAPI JSON: `/openapi.j
 | Base URL | `http://localhost:8000/api/v1` in development (`/healthz` and `/readyz` are at the root). |
 | **Key style** | **camelCase** for every JSON key in requests and responses (`txnType`, `totalItems`) and for every query parameter (`?dateFrom=…&pageSize=…`). Request bodies with snake_case keys are rejected with `422`. |
 | Unknown inputs | Unknown body keys → `422 VALIDATION_ERROR`. Unknown query parameters → `422 UNKNOWN_QUERY_PARAMETER` (so a typo can never silently return the wrong data). |
-| Auth | `Authorization: Bearer <accessToken>` from `POST /auth/login`. No cookies. Every Phase 1 endpoint except register/login requires it. |
+| Auth | FastAPI reads `Authorization: Bearer <accessToken>` from `POST /api/v1/auth/login`. The Next.js server keeps the token in an `HttpOnly` session cookie and forwards it. Registration, login, and root health checks are public. Financial routes require the token. |
 | Token lifetime | `expiresIn` seconds (default 3600). On `401`, send the user to login. No refresh token yet. |
 | **Money** | **Decimal strings** in INR with exactly 2 places: `"12500.00"`. Never JS numbers. Requests may send strings (preferred) or integers; floats are rejected with `422`. No `₹` sign or commas. For display: `new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR'}).format(Number(amount))` is fine; **don't do arithmetic** on `Number(amount)` (ask the backend for totals). |
 | **Ratios** | **JSON numbers from 0 to 1** with at most 4 decimals: `0.2856` means 28.56 %. Used for `savingsRate` and `share`. Display with `(ratio * 100).toFixed(1) + "%"`. `savingsRate` is `null` when there is no income and is **negative when spending exceeds income** (e.g. `-0.3`); it never exceeds 1. `share` is always 0–1. Each share is rounded to 4 decimals, so the shares in one response sum to **approximately 1** and may differ slightly because of rounding. |
@@ -88,6 +124,15 @@ For `422 UNKNOWN_QUERY_PARAMETER`, `details` lists what was rejected and what is
 
 Branch on `error.code`, not on `message` (messages may be reworded).
 
+**Endpoint defaults.** For the existing `/api/v1` routes covered here, send query parameters
+and request bodies only where the endpoint section lists them. A malformed typed input can
+produce `422 VALIDATION_ERROR`; unknown query parameters produce
+`422 UNKNOWN_QUERY_PARAMETER`. Private endpoints can return `401 NOT_AUTHENTICATED`;
+database-backed endpoints can return `503 DATABASE_NOT_CONFIGURED` even where OpenAPI
+omits it. `GET /readyz` maps probe failures to `503 DATABASE_UNAVAILABLE`; other unhandled
+failures, including unhandled database connection errors, use `500 INTERNAL_ERROR`.
+The endpoint sections describe additional errors.
+
 | Code | Status | Meaning |
 |---|---|---|
 | `VALIDATION_ERROR` | 422 | Request body/query failed validation (see `details`) |
@@ -95,6 +140,7 @@ Branch on `error.code`, not on `message` (messages may be reworded).
 | `NOT_AUTHENTICATED` | 401 | Missing, invalid or expired token |
 | `INVALID_CREDENTIALS` | 401 | Wrong email or password (deliberately identical for both) |
 | `EMAIL_ALREADY_REGISTERED` | 409 | Registration with an existing email |
+| `DEMO_PROFILE_EXISTS` | 409 | Real-mode profile save conflicts with the preserved demo profile |
 | `NOT_FOUND` | 404 | Unknown route |
 | `TRANSACTION_NOT_FOUND` | 404 | No such transaction **for this user** (another user's ID looks identical to a missing one) |
 | `CATEGORY_NOT_FOUND` | 404 | `categoryId` is neither a system category nor one of yours |
@@ -117,8 +163,32 @@ Branch on `error.code`, not on `message` (messages may be reworded).
 | `BALANCE_REQUIRED` | 422 | Cash-flow projection needs at least one liquid account with a current balance |
 | `INVALID_SCHEDULE` | 422 | `endDate` before `startDate`, or `dayOfMonth` sent for a weekly payment |
 | `DATABASE_NOT_CONFIGURED` | 503 | Server has no database configured |
-| `DATABASE_UNAVAILABLE` | 503 | Database unreachable |
+| `DATABASE_UNAVAILABLE` | 503 | The readiness probe could not reach the database |
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
+
+---
+
+## Ownership and demo versus real data
+
+FastAPI verifies the JWT and resolves its subject to an active user. For every private
+endpoint, the authenticated user supplies ownership. Request bodies never supply an owner or
+reporting mode. Resource IDs select only eligible rows belonging to that user. A lookup for a
+missing, foreign, or hidden record returns the route's usual `404`; list filters can return
+empty results. Category lookup includes shared system categories and the user's own categories.
+
+Financial reads use one dataset across dashboard, transaction list/detail, accounts, profile,
+analytics, Money Leaks, forecast, health, budgets and recurring reports. Any owned real
+transaction (`manual` or `import`), account, profile, budget, goal or recurring payment switches
+the selected dataset to real. Otherwise demo rows are visible. The check spans all dates, so no
+matching real activity returns empty results rather than substituting demo rows. If every real
+record is removed, existing demo rows can become visible again. There is no persisted mode
+switch. Demo loading and confirmed resets remain development-only and are refused if real
+records exist. Demo account edits are available while that account is visible.
+
+In mixed mode, the one-profile-per-user rule can return `409 DEMO_PROFILE_EXISTS` on a real
+profile save. A preserved demo budget can still occupy its category/month key and cause
+`409 BUDGET_ALREADY_EXISTS`. The forecast uses the selected dataset's balances and profile
+or its existing defaults where inputs are missing.
 
 ---
 
@@ -135,7 +205,7 @@ Readiness: checks the database. `200 {"status": "ok", "database": "ok"}` or a `5
 ## Auth
 
 ### `POST /api/v1/auth/register`
-Creates an account. Does **not** log in.
+Public. Creates a user with a server-generated ID. Call login separately.
 
 ```json
 { "email": "asha@example.in", "password": "Sahi-Password-2026", "fullName": "Asha Iyer" }
@@ -154,6 +224,8 @@ Creates an account. Does **not** log in.
 Errors: `409 EMAIL_ALREADY_REGISTERED`, `422 VALIDATION_ERROR`.
 
 ### `POST /api/v1/auth/login`
+Public. Accepts a valid email and a password of 1–128 characters. The token identifies the
+matching active user.
 ```json
 { "email": "asha@example.in", "password": "Sahi-Password-2026" }
 ```
@@ -164,7 +236,10 @@ Errors: `409 EMAIL_ALREADY_REGISTERED`, `422 VALIDATION_ERROR`.
 Errors: `401 INVALID_CREDENTIALS`, `422 VALIDATION_ERROR`.
 
 ### `GET /api/v1/auth/me`
-Returns the current user (same shape as register's response). Errors: `401 NOT_AUTHENTICATED`.
+Bearer required. `200` returns the current user (same shape as register's response).
+Errors: `401 NOT_AUTHENTICATED` for a missing, invalid or expired token or inactive user.
+The frontend signs out by clearing its cookie in a Next.js Server Action. FastAPI has no
+logout or refresh route, and a previously issued access token expires at its original deadline.
 
 ---
 
@@ -352,7 +427,7 @@ Unknown keys (including `isDemo`, `userId`, `id` and snake_case keys) are reject
 }
 ```
 
-### `PATCH /api/v1/accounts/{id}`
+### `PATCH /api/v1/accounts/{account_id}`
 Partial update of one of the caller's accounts. **Only the fields you send change**; everything
 else keeps its stored value, so you can rename an account or deactivate it without resending
 the balance.
@@ -376,8 +451,8 @@ the balance.
 
 `200 OK`: the updated account object.
 
-Errors: `404 ACCOUNT_NOT_FOUND` when the ID is unknown **or belongs to another user** (the two
-are indistinguishable).
+The path parameter is a UUID. `404 ACCOUNT_NOT_FOUND` also covers a hidden demo account
+after the owner moves to real mode.
 
 ### Account errors (`POST` and `PATCH`)
 
@@ -388,7 +463,7 @@ are indistinguishable).
 | 422 | `VALIDATION_ERROR` | A field rule or the balance pair rule failed; also a malformed `{id}` |
 | 422 | `NEGATIVE_BALANCE_NOT_ALLOWED` | Negative balance on a type other than `credit_card` / `loan` |
 | 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
-| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable |
+| 503 | `DATABASE_NOT_CONFIGURED` | No database configured |
 
 Examples (real responses):
 ```json
@@ -426,7 +501,7 @@ target and the low-balance warning threshold). Both endpoints require
 
 | Field | Type | Default | Rules (in `PUT`) |
 |---|---|---|---|
-| `exists` | boolean | `false` | Response only: `false` until the first `PUT` |
+| `exists` | boolean | `false` | Response only. Whether a profile exists in the selected dataset. |
 | `monthlyIncome` | money string or `null` | `null` | Non-negative |
 | `incomeType` | enum or `null` | `null` | `salaried`, `self_employed`, `business`, `freelance`, `other` |
 | `dependents` | integer | `0` | JSON integer 0–20 (not `"2"`, not `true`) |
@@ -442,8 +517,8 @@ Money fields follow the usual rules: 2-place strings (integers accepted, floats 
 most 12 digits before the point.
 
 ### `GET /api/v1/profile`
-Always `200`. Before the first `PUT` it returns the defaults with `exists: false` and `null`
-timestamps; nothing is saved by a `GET`.
+On success, `200`. If there is no profile in the selected dataset, this returns defaults with
+`exists: false` and `null` timestamps. This also applies when a demo profile is hidden in real mode.
 
 ```json
 {
@@ -462,6 +537,10 @@ timestamps; nothing is saved by a `GET`.
 ```
 
 ### `PUT /api/v1/profile`
+
+A demo-only user's existing demo profile can be updated and remains demo. In real mode,
+a preserved demo profile blocks this save with `409 DEMO_PROFILE_EXISTS`; the existing
+profile remains unchanged.
 Creates or **replaces** the whole profile. Any field left out takes its default (the values
 `GET` shows before the first save), so send the complete profile every time, typically the
 values from `GET` with the user's edits applied. A JSON body is required; `{}` resets every field
@@ -507,7 +586,7 @@ Errors:
 | 401 | `NOT_AUTHENTICATED` | Missing, invalid or expired token |
 | 422 | `VALIDATION_ERROR` | A field rule failed, an unknown key (e.g. `userId`, `isDemo`, snake_case), or no body |
 | 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
-| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable |
+| 503 | `DATABASE_NOT_CONFIGURED` | No database configured |
 
 ```json
 { "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [
@@ -561,7 +640,7 @@ Errors:
 | `paymentMode` | yes | see [Payment modes](#payment-modes) |
 | `merchant` | no | ≤ 120 chars; blank → `null` |
 | `categoryId` | no | System category or your own; `kind` must equal `txnType` |
-| `accountId` | no | One of your accounts |
+| `accountId` | no | One of your real accounts. Demo accounts cannot be used for new manual transactions. |
 | `reference` | no | ≤ 64 chars, e.g. UPI reference number |
 | `notes` | no | ≤ 500 chars |
 
@@ -621,14 +700,16 @@ Example: `GET /api/v1/transactions?dateFrom=2026-11-01&dateTo=2026-11-30&txnType
 A page past the end returns `"items": []` with the same totals. With no matches,
 `totalItems` and `totalPages` are `0`.
 
-### `GET /api/v1/transactions/{id}`
+### `GET /api/v1/transactions/{txn_id}`
 `200` with the transaction object, or `404 TRANSACTION_NOT_FOUND`.
 
-### `PATCH /api/v1/transactions/{id}`
+### `PATCH /api/v1/transactions/{txn_id}`
 Partial update: send only fields to change. Same rules as create. `merchant`, `categoryId`,
 `accountId`, `reference` and `notes` can be cleared with `null`; the other fields cannot be
 `null`. Category/type consistency is checked on the **result**, so changing `txnType` usually
 needs a matching `categoryId` (or `null`) in the same request.
+When changing `accountId`, the chosen account must belong to the caller and match the
+existing transaction's dataset.
 
 ```json
 { "amount": "700.50", "notes": "split with Rohan", "categoryId": null }
@@ -636,7 +717,7 @@ needs a matching `categoryId` (or `null`) in the same request.
 `200` with the updated object. Errors: `404 TRANSACTION_NOT_FOUND | CATEGORY_NOT_FOUND |
 ACCOUNT_NOT_FOUND`, `422 VALIDATION_ERROR | CATEGORY_TYPE_MISMATCH`.
 
-### `DELETE /api/v1/transactions/{id}`
+### `DELETE /api/v1/transactions/{txn_id}`
 `204 No Content` (empty body), or `404 TRANSACTION_NOT_FOUND`. Deletion is permanent.
 
 ---
@@ -750,7 +831,21 @@ returned with `"0.00"` values and `savingsRate: null`. The current month is part
 ## Dashboard
 
 ### `GET /api/v1/dashboard/overview`
-Everything the dashboard shows, in one call (contract v0.3). Implemented.
+Everything the dashboard shows, in one call (contract **v0.4**, `algorithmVersion: "dashboard-1.1"`).
+Implemented.
+
+**v0.4 changes (additive; awaiting Sahil's sign-off).** Same shape as v0.3; no field renamed,
+removed or retyped. Changes:
+1. `availability.reasons` added: `{healthScore, upcomingBills, leaks}`, each a reason code
+   when its flag is `false`, `null` when `true`.
+2. The flags now reflect real data (they were always `false` in v0.3): `healthScore` from
+   `GET /health-score` (M5), `upcomingBills` from tracked recurring payments (M1), `leaks`
+   from `GET /insights/leaks` (M3).
+3. `leaks[].basis` added (`actual_cost_change`, `actual_cost` or `possible_duplicate_charge`).
+4. `algorithmVersion` is `"dashboard-1.1"`.
+
+All v0.3 figures (`thisMonth`, `netSurplusThisMonth`, `cashflow`, `spendingByCategory`) are
+calculated exactly as before.
 
 | | |
 |---|---|
@@ -779,10 +874,11 @@ reported separately in `thisMonth.investments` and are **not** subtracted. `savi
 |---|---|---|
 | `asOf` | date | Today in IST, the date the figures are calculated for |
 | `currency` | `"INR"` | Always `"INR"` |
-| `availability.healthScore` | boolean | `false` until Phase 2 |
-| `availability.upcomingBills` | boolean | `false` until real users can manage recurring payments through the API (for **all** users, demo accounts included) |
-| `availability.leaks` | boolean | `false` until Phase 2 |
-| `healthScore` | object \| `null` | Always `null` until Phase 2. Future shape: `{score: 0–100, band: "critical"\|"fragile"\|"steady"\|"strong", changeFromLastMonth: integer\|null, factors: [{id, label, score, note}]}` |
+| `availability.healthScore` | boolean | `true` when the health score could be calculated (at least 3 of its 6 factors measurable) |
+| `availability.upcomingBills` | boolean | `true` when the user has at least one **active tracked** recurring payment (manual or confirmed) |
+| `availability.leaks` | boolean | `true` when there are transactions in at least **2 full months** before the current one |
+| `availability.reasons` | object | v0.4. `healthScore`: `"insufficient_data"` \| `null`; `upcomingBills`: `"no_tracked_recurring_payments"` \| `null`; `leaks`: `"insufficient_history"` \| `null` (`null` when the flag is `true`) |
+| `healthScore` | object \| `null` | `{score: 0–100, band: "critical"\|"fragile"\|"steady"\|"strong", changeFromLastMonth: integer\|null, factors: [{id, label, score, note}]}` from `GET /health-score`, listing only the **measured** factors; `null` exactly when `availability.healthScore` is `false` |
 | `thisMonth.month` | `"YYYY-MM"` | Current month |
 | `thisMonth.income` | money (≥ 0) | Income transactions, month to date |
 | `thisMonth.expenses` | money (≥ 0) | **Non-investment** expenses, month to date. Excludes investments and transfers. |
@@ -794,30 +890,32 @@ reported separately in `thisMonth.investments` and are **not** subtracted. `savi
 | `spendingByCategory[].categoryId` | UUID \| `null` | `null` for "Uncategorised". Use as the React key. |
 | `spendingByCategory[].share` | ratio 0–1 | Rounded to 4 decimals; shares sum to **approximately 1** (small rounding differences are possible). |
 | `spendingByCategory[].changeVsLastMonth` | ratio \| `null` | This month so far vs. the same days last month (end day capped at that month's length). `null` when last month had no spending in that category. Can exceed 1 or be negative. |
-| `upcomingBills[]` | array | Always `[]` while `availability.upcomingBills` is `false` |
-| `upcomingBillsTotal` | money \| `null` | `null` while `availability.upcomingBills` is `false` |
-| `leaks[]` | array | Always `[]` until Phase 2 |
-| `leaksMonthlyTotal` | money \| `null` | `null` until Phase 2 |
-| `algorithmVersion` | string | `"dashboard-1.0"` |
+| `upcomingBills[]` | array | Unpaid **expense and investment** payments from `GET /recurring/upcoming?days=30`: the current cycle's overdue ones and those due in the next 30 days (paid ones and income are left out), oldest first. `[]` while `availability.upcomingBills` is `false` |
+| `upcomingBillsTotal` | money \| `null` | Sum of `upcomingBills[].amount`; `null` exactly when `availability.upcomingBills` is `false` |
+| `leaks[]` | array | This month's leaks from `GET /insights/leaks`; `[]` while `availability.leaks` is `false` |
+| `leaksMonthlyTotal` | money \| `null` | **Actual** costs only (`actual_cost` and `actual_cost_change`); possible duplicates are never included. `null` exactly when `availability.leaks` is `false` |
+| `algorithmVersion` | string | `"dashboard-1.1"` |
 
 Money values are 2-decimal strings; ratios are JSON numbers rounded half-up to 4 decimals
 (`0.454` is the same as `0.4540`).
 
-**Future upcoming bill shape** (not returned while `availability.upcomingBills` is `false`):
+**Upcoming bill shape:**
 `{id: "<recurringPaymentId>:<dueDate>", recurringPaymentId, name, kind: "rent"|"emi"|"sip"|"bill"|"subscription"|"insurance"|"other", dueDate, amount, amountIsEstimate, status: "overdue"|"due_soon"|"scheduled"}`.
-Status rules when enabled: `overdue` = due date passed and no linked payment; `due_soon` =
+Status rules (from M1): `overdue` = due date passed and not paid; `due_soon` =
 due between today and today + 7 (inclusive); `scheduled` = due between today + 8 and
 today + 30.
 
-**Future money leak shape** (Phase 2): `{id, title, description, kind: "subscription"|"fees"|"interest"|"duplicate"|"other", estimatedMonthlyLoss}`.
+**Money leak shape:** `{id, title, description, kind: "subscription"|"fees"|"interest"|"duplicate"|"other", estimatedMonthlyLoss, basis}`. For `basis: "possible_duplicate_charge"`, `estimatedMonthlyLoss` is the possible extra charge, not a confirmed loss.
 
 #### Empty states
 
 | Situation | Response | Suggested display |
 |---|---|---|
-| Bills not available (all users in v1) | `upcomingBills: []`, `upcomingBillsTotal: null`, `availability.upcomingBills: false` | "Upcoming payments are coming soon", **not** "no payments due" |
-| Leaks not built yet | `leaks: []`, `leaksMonthlyTotal: null`, `availability.leaks: false` | "Leak detection is coming soon" |
-| Health score not built yet | `healthScore: null`, `availability.healthScore: false` | "Health score is coming soon" |
+| No tracked recurring payments | `upcomingBills: []`, `upcomingBillsTotal: null`, `availability.upcomingBills: false`, reason `no_tracked_recurring_payments` | "Confirm your recurring payments" (link to the recurring page), **not** "no payments due" |
+| Tracked, nothing due | `upcomingBills: []`, `upcomingBillsTotal: "0.00"`, `availability.upcomingBills: true` | "No payments due in the next 30 days" |
+| Too little history | `leaks: []`, `leaksMonthlyTotal: null`, `availability.leaks: false`, reason `insufficient_history` | "Not enough history yet" |
+| No leaks found | `leaks: []`, `leaksMonthlyTotal: "0.00"`, `availability.leaks: true` | "No leaks found" |
+| Health score not measurable | `healthScore: null`, `availability.healthScore: false`, reason `insufficient_data` | "Add more data" (details: `GET /health-score`) |
 | Brand-new user | All money `"0.00"`, `savingsRate: null`, 6 zero months, empty lists | Normal empty states |
 
 #### Example
@@ -832,7 +930,10 @@ response exactly.
 {
   "asOf": "2026-11-20",
   "currency": "INR",
-  "availability": { "healthScore": false, "upcomingBills": false, "leaks": false },
+  "availability": { "healthScore": false, "upcomingBills": false, "leaks": false,
+                    "reasons": { "healthScore": "insufficient_data",
+                                 "upcomingBills": "no_tracked_recurring_payments",
+                                 "leaks": "insufficient_history" } },
   "healthScore": null,
   "thisMonth": {
     "month": "2026-11",
@@ -861,7 +962,7 @@ response exactly.
   "upcomingBillsTotal": null,
   "leaks": [],
   "leaksMonthlyTotal": null,
-  "algorithmVersion": "dashboard-1.0"
+  "algorithmVersion": "dashboard-1.1"
 }
 ```
 
@@ -871,7 +972,7 @@ response exactly.
 |---|---|---|
 | 401 | `NOT_AUTHENTICATED` | No token, or an invalid or expired one (also sends `WWW-Authenticate: Bearer`). Clear the cookie and go to `/login`. |
 | 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
-| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable. Show "service is starting, try again". |
+| 503 | `DATABASE_NOT_CONFIGURED` | No database configured |
 | 500 | `INTERNAL_ERROR` | Unexpected failure |
 
 ```json
@@ -1108,7 +1209,7 @@ payment more than 5 days late is not assumed to be this bill: link it to mark th
 - Variable bills more than 15% away from the tracked amount show as unpaid unless linked.
 - Income items (salary) appear in upcoming bills; `paid` there means received.
 - Inactive payments still count for the duplicate rule (re-activate instead of re-adding).
-- A candidate can't be rejected yet (needs the proposed `dismissals` table, migration `0004`).
+- A candidate can't be rejected yet (needs the proposed `dismissals` table).
 - The stored `recurring_payments.next_due_date` column is not maintained; `nextDueDate` in
   responses is always computed.
 - Detection uses the last 365 days and today's date in India time.
@@ -1302,6 +1403,14 @@ unusual expenses, so that item is illustrative.
 ### `GET /api/v1/insights/leaks`
 Money leaks found in the period:
 
+The stand-alone endpoint has **no global minimum history requirement**. It can find a fee
+or a same-day possible duplicate in the requested month with no earlier months. A recurring
+price increase needs comparable observations. Candidate detection looks back up to 365 days
+and requires at least three monthly or four weekly occurrences, plus its regularity and
+confidence checks. The dashboard applies a separate availability rule: at least two distinct
+completed calendar months with activity within its six-month window, excluding the current
+month. A successful stand-alone response with no findings has empty `items` and zero totals.
+
 | `kind` | `basis` | Rule | Counts toward `actualMonthlyTotal` |
 |---|---|---|---|
 | `subscription` | `actual_cost_change` | A recurring payment's latest charge (in the period) rose by ≥ 5% **and** ≥ ₹10 (M1 rules, tracked or detected); `amount` = the increase per month | Yes |
@@ -1378,8 +1487,7 @@ One dashboard-ready snapshot of the month:
 
 ### Insight errors
 `401 NOT_AUTHENTICATED`; `422 INVALID_MONTH` (not `YYYY-MM`, before 2000-01 or in the future);
-`422 UNKNOWN_QUERY_PARAMETER` (anything other than `month`); `503` when the database is
-unavailable.
+`422 UNKNOWN_QUERY_PARAMETER` (anything other than `month`); shared database and unexpected errors.
 
 ### Known limitations (M2, M3)
 - Budgets are per category; there is no separate "whole month" budget (the month's total is
@@ -1390,7 +1498,7 @@ unavailable.
 - Fees are found by category only (`bank_charges`); fees recorded in other categories are not.
 - Duplicate detection is deliberately strict and misses duplicates on different dates,
   accounts or amounts. Leaks and unusual expenses can't be dismissed yet (needs the proposed
-  `dismissals` table, migration `0004`).
+  `dismissals` table).
 - Unusual-expense detection needs at least 5 payments in the category in the previous 180 days.
 
 ## Forecasting (Phase 2 M4)
@@ -1404,7 +1512,7 @@ require `Authorization: Bearer <accessToken>`. Every forecast figure is an **est
 - **Recurring flows:** each active tracked recurring payment adds its amount on every due date
   in the month (income, expense or investment).
 - **Variable flows:** the median monthly total of **non-recurring** transactions over the
-  history months (the last 3 full months in which you recorded anything). A transaction counts
+  months with activity among the 3 immediately preceding full calendar months. A transaction counts
   as recurring when it is linked to a tracked payment or matches one strictly (same type,
   merchant and account, amount within 15%), so nothing is counted twice. Transfers are
   excluded.
@@ -1433,7 +1541,7 @@ is forecast using only earlier data, and compared with actual expenses. `expense
 with activity) `accuracy` is `null` and `accuracyUnavailableReason: "insufficient_history"`.
 The backtest uses today's tracked recurring payments, so it may slightly overstate accuracy.
 
-### `GET /api/v1/forecast?months=3`
+### `GET /api/v1/forecast`
 `months` 1–3 (default 3): the calendar months **after** the current month.
 
 ```json
@@ -1460,14 +1568,23 @@ The backtest uses today's tracked recurring payments, so it may slightly oversta
   "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
 }
 ```
-(Figures from the demo data as of 2 Dec 2026; the demo accounts have no balances.) `alerts`
-holds low-balance warnings within the horizon (see below).
+The illustrated response has no eligible balance snapshot. The `forecasts` and accuracy arrays above show one item each for brevity.
+`alerts` holds low-balance warnings within the horizon.
 
-### `GET /api/v1/forecast/cashflow?days=30`
+### `GET /api/v1/forecast/cashflow`
 Daily projected cash from **tomorrow** for `days` days (7–60, default 30): recurring payments
 on their due dates plus the variable baseline spread evenly over each month (rounded to paise
 per day). Needs at least one liquid account with a balance, otherwise
 `422 BALANCE_REQUIRED` (`details.accountsWithoutBalance`).
+
+Provide a dated opening snapshot as the account's `currentBalance` and `balanceAsOf` on
+`POST /api/v1/accounts` or `PATCH /api/v1/accounts/{account_id}`. The projected starting cash
+is the sum across active savings, current, wallet and cash accounts with snapshots after
+rolling each snapshot forward on its own account. The ledger currently starts at the first
+day of the month six months before `asOf`; use a recent snapshot if earlier movements would
+otherwise be missing. Account-less transactions do not update any account's balance. A
+monthly forecast can still return estimated flows without a snapshot, with
+`balance.startingBalance` and `projectedClosingBalance` set to `null`.
 
 ```json
 {
@@ -1487,8 +1604,8 @@ per day). Needs at least one liquid account with a balance, otherwise
   "disclaimer": "…"
 }
 ```
-(Demo data with a ₹84,250 balance entered on 30 Nov; the demo's salary for 1 Dec has no account, so it
-is counted in `unassignedTransactionCount` and not added.)
+This illustrates an entered balance of ₹84,250 on 30 Nov. The `daily` array is shortened;
+the endpoint returns all requested days.
 
 **Low-balance threshold:** the profile's `lowBalanceThreshold` (`thresholdSource: "profile"`),
 otherwise max(₹5,000, 25% of average monthly expenses over the history months)
@@ -1628,20 +1745,586 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 ---
 
-## Planned (not implemented; shapes subject to change)
+## CSV statement import
+
+**Local verification.** Revisions `0001` through `0004` were applied in order to the
+disposable PostgreSQL 17 database. Verification under READ COMMITTED covered concurrent
+confirmations, concurrent preview requests, complete rollback, cross-user isolation,
+expiry and cleanup, exact replay and duplicates, legitimate identical purchases, and
+ambiguous duplicate review with an explicit transaction-type override. Confirmation,
+retry, and history also agreed on UTC timestamps under an Asia/Calcutta session.
+
+
+All three endpoints are implemented behind the existing FastAPI authentication. They require
+database revision `0004` and the updated backend requirements. The Next.js server forwards the
+bearer token from the session cookie. The backend obtains ownership solely from that token and
+checks every destination account, preview and history row against that user. No endpoint accepts
+`userId`, a mode, or a client-supplied transaction source.
+
+### `POST /api/v1/statement-imports/preview`
+
+Request: `multipart/form-data` with required parts `file` (a CSV file) and `accountId` (UUID of
+an active real account owned by the caller). No query parameters. When sending `FormData`,
+let the runtime set the multipart `Content-Type` and boundary. The file must end in `.csv`.
+Limits are 1 MiB per file, 1 MiB plus 16 KiB for the complete multipart body, and
+2,000 data records.
+
+The supported format is comma-separated UTF-8, with an optional BOM. Required headers are
+`date,description,debit,credit`; optional headers are `reference,currency`. Header names
+are trimmed and case-insensitive. Dates are `YYYY-MM-DD` from 2000-01-01 through today in
+IST. Exactly one amount must be positive, and the other can be empty or zero. Use plain
+decimals with at most 12 integer and two fractional digits. Omitted currency defaults to
+INR. A supplied currency must be INR. Quoted fields are supported.
+
+~~~csv
+date,description,debit,credit,reference,currency
+2026-11-30,Swiggy order,735.78,,,INR
+~~~
+
+Debit defaults to `expense` and credit to `income`. Let users override the type at confirmation
+for investments, own-account transfers, and other misclassifications. Display descriptions as
+text. Row numbers are logical record positions with the header at 1.
+
+`201 Created` creates a temporary, owner-bound preview valid for one hour. It saves
+**no transactions** and leaves account balances unchanged. For example:
+
+~~~json
+{
+  "importId": "9cb07964-f921-4c17-8967-c24b962007a2",
+  "accountId": "97042c7d-b8e9-5e18-acf9-7050be5300a0",
+  "status": "preview",
+  "expiresAt": "2026-12-03T12:00:00Z",
+  "counts": { "total": 1, "ready": 1, "duplicate": 0, "needsReview": 0, "invalid": 0 },
+  "rows": [
+    {
+      "rowId": "r2", "rowNumber": 2, "status": "ready",
+      "transaction": { "txnDate": "2026-11-30", "txnType": "expense",
+                       "amount": "735.78", "description": "Swiggy order",
+                       "paymentMode": "other", "reference": null },
+      "issues": []
+    }
+  ]
+}
+~~~
+
+Each row status is `ready`, `duplicate`, `needs_review` or `invalid`.
+`transaction` is `null` for an invalid row. `issues` contains objects with `code` and
+`message`. Valid rows that are financially ambiguous use `needs_review` and require an
+explicit selection and transaction type at confirmation.
+
+Errors use the shared envelope. Import errors are `401 NOT_AUTHENTICATED`,
+`404 ACCOUNT_NOT_FOUND` for missing or foreign accounts, `409 IMPORT_ACCOUNT_INELIGIBLE`
+for an owned inactive or demo account, `413 IMPORT_TOO_LARGE`, `415 UNSUPPORTED_STATEMENT_FORMAT`,
+`422 VALIDATION_ERROR` for invalid input or `422 INVALID_STATEMENT` for an unreadable
+statement, and `503` for database availability. Individual row problems appear in the
+preview response.
+
+### `POST /api/v1/statement-imports/{import_id}/confirm`
+
+Request: UUID path parameter, no query parameters. JSON `rows` explicitly selects the
+eligible preview rows to save. `txnType` is optional for ready rows and required for review
+rows. A review row selection explicitly accepts its duplicate warning, if one exists.
+Known duplicates and invalid rows are ineligible. All unselected rows are skipped.
+
+~~~json
+{ "rows": [{ "rowId": "r2", "txnType": "expense" }] }
+~~~
+
+`200 OK` returns an import record:
+
+~~~json
+{
+  "importId": "9cb07964-f921-4c17-8967-c24b962007a2",
+  "accountId": "97042c7d-b8e9-5e18-acf9-7050be5300a0",
+  "status": "completed",
+  "createdAt": "2026-12-03T10:00:00Z",
+  "confirmedAt": "2026-12-03T10:07:00Z",
+  "counts": { "total": 1, "imported": 1, "duplicates": 0, "invalid": 0, "skipped": 0 }
+}
+~~~
+
+Recheck ownership, eligibility and duplicates at confirmation. Save selected rows with
+`source: "import"` and the completed history record in one database transaction. A failure
+rolls back the whole confirmation. Serialize competing confirmations for the same destination
+account. Repeating the same confirmation returns the stored result without adding transactions.
+A different selection or type override on a completed preview is a conflict. Send at least
+one row and reuse the same selection and override values on retry. Row ordering is ignored.
+The backend discards the original file bytes after parsing and clears the parsed payload on
+confirmation or an expired preview attempt. A later successful preview also clears expired
+payloads for that user. Unvisited expired previews require scheduled database cleanup before
+production. History responses contain metadata and counts. Internally, confirmed batches
+retain the file digest and accepted record positions for replay detection.
+
+Errors: `401 NOT_AUTHENTICATED`; `404 IMPORT_NOT_FOUND` for unknown or foreign previews;
+`410 IMPORT_PREVIEW_EXPIRED` while an owner-visible expiry record exists; `409 IMPORT_CONFLICT`
+for a changed confirmation or stale duplicate findings; `409 IMPORT_ACCOUNT_INELIGIBLE` if
+the destination can no longer be used; `422 VALIDATION_ERROR` for malformed or ineligible
+selections; `503` for database availability.
+
+### `GET /api/v1/statement-imports`
+
+No body. Optional integer query parameters `page` (default 1, range 1–10,000) and
+`pageSize` (default 20, range 1–100). `200 OK` returns completed imports for the
+caller, newest confirmation first with an ID tie-breaker. The `items` use the same import
+record shape as confirmation. An empty history is
+`{"items":[],"page":1,"pageSize":20,"totalItems":0,"totalPages":0}`.
+Errors: `401 NOT_AUTHENTICATED`, `422 VALIDATION_ERROR` or
+`422 UNKNOWN_QUERY_PARAMETER`, and `503` for database availability.
+
+### Duplicate detection and balance handling
+
+- Exact replay uses the same previously confirmed file hash and row position for that user
+  and account. The generic CSV format has no guaranteed bank transaction ID, so reference
+  text is never a hard duplicate key.
+  Keep replay identity per row so two identical purchases within one statement remain two
+  rows and an exact retry does not add either one again. Deleting a transaction does not
+  erase its confirmed import identity.
+- Treat matching dates, amounts, and normalized descriptions as
+  `needs_review`. This includes overlapping exports without stable bank identifiers.
+  Retain legitimate repeats when the user selects them. Money Leaks' possible duplicate
+  indicator is advisory and must never discard an import row.
+- CSV debits and credits alone cannot establish an opening balance. Use the account
+  balance fields after the user supplies and verifies a dated snapshot. Preview and confirm
+  never infer, update, or overwrite a balance. Select a snapshot whose end-of-date balance
+  is known so the existing forecast can apply later movements once.
+
+## Stress Test
+
+**Local verification.** On disposable PostgreSQL 17 at revision `0004`, the authenticated
+user lookup and financial reads stayed on the same backend connection and transaction.
+A concurrent committed balance update and linked imported transaction were invisible
+to the in-flight simulation and visible to a fresh request. PostgreSQL rejected an
+attempted update in the calculation transaction with SQLSTATE `25006`. Only synthetic
+records created for this verification were cleaned up. Batch 4 requires no migration.
+
+
+### Shared behavior
+
+The new routes are read-only calculations under the authenticated user's real financial
+dataset. They use one read-only PostgreSQL repeatable-read transaction for the active-user
+lookup and all financial reads. Successful responses use `Cache-Control: no-store`. Send no
+query parameters, owner ID, dataset selector, or account selector. Comparison evaluates
+every scenario independently from the same immutable baseline and returns results in input order.
+
+Stress Test projects 7–60 days, from tomorrow through the last projected day in IST.
+Each scenario date or start date must be within that inclusive window. Supported objects:
+
+| `kind` | Fields | Effect |
+|---|---|---|
+| `emergency_expense` | `date`, `amount` | One extra outflow on that date |
+| `income_reduction` | `startDate`, integer `percent` (1–99) | Reduce scheduled and variable income from that date through the horizon. Round the remaining daily income to paise. |
+| `income_loss` | `startDate` | Set all projected income to zero from that date through the horizon |
+| `recurring_expense_increase` | `startDate`, `recurringPaymentId`, `increaseAmount` | Add the amount to each eligible occurrence of the caller's active tracked expense from that date through the horizon. Existing frequency, due dates and end date apply. A schedule with no occurrence in the projection has no effect. |
+
+Dates are ISO calendar strings. Scenario amounts are positive plain INR decimal strings
+(up to 12 integer and 2 fractional digits) or positive JSON integers. Result amounts are
+two-decimal strings. The baseline uses the existing daily forecast and its low-balance
+threshold. Alerts are recalculated for the changed series using that same threshold.
+Deltas are scenario minus baseline. Each minimum refers to the minimum in its own series
+and can occur on a different date.
+
+**Balance interpretation.** `enteredBalance` and `balanceAsOf` are user-provided snapshots.
+`balanceToday` and `startingBalance` are model estimates rolled forward from recorded
+account activity. Future daily and closing cash figures are estimates. None is bank-verified.
+Snapshots older than 30 days are marked stale. A snapshot before the loaded six-month
+ledger window can miss intervening activity and adds a disclaimer. Active liquid accounts
+without a snapshot appear in `accountsWithoutBalance` and do not contribute to starting
+cash. Unassigned transactions do not move any account balance. With no eligible snapshot,
+Stress Test returns `422 BALANCE_REQUIRED`. Demo-only users have no real-data baseline.
+
+**Errors for both routes:** `401 NOT_AUTHENTICATED`, `404 RECURRING_NOT_FOUND` for missing,
+foreign, inactive, ended or non-expense targets, `422 VALIDATION_ERROR` for invalid
+request fields or out-of-window dates, `422 UNKNOWN_QUERY_PARAMETER`,
+`422 SIMULATION_AMOUNT_OUT_OF_RANGE` when results exceed the supported money range,
+`422 BALANCE_REQUIRED` with `details.accountsWithoutBalance`, and shared database errors.
+Calculations are estimates and do not model taxes, borrowing, investment returns, or
+changes in behavior. No financial records are modified.
+
+Example error responses:
+
+~~~json
+{ "error": { "code": "BALANCE_REQUIRED", "message": "Add a current balance to at least one savings, current, wallet or cash account to project your cash flow", "details": { "accountsWithoutBalance": ["Example savings"] } } }
+~~~
+
+~~~json
+{ "error": { "code": "RECURRING_NOT_FOUND", "message": "Recurring expense not found", "details": null } }
+~~~
+
+### `POST /api/v1/stress-test`
+
+Bearer required. Send a single `scenario`.
+
+Request
+
+~~~json
+{
+  "days": 7,
+  "scenario": {
+    "kind": "emergency_expense",
+    "amount": "1000.00",
+    "date": "2026-12-06"
+  }
+}
+~~~
+
+`200 OK`
+
+~~~json
+{
+  "scenario": {
+    "kind": "emergency_expense",
+    "amount": "1000.00",
+    "date": "2026-12-06"
+  },
+  "projected": {
+    "asOf": "2026-12-03",
+    "algorithmVersion": "forecast-1.0",
+    "days": 7,
+    "startingBalance": "20000.00",
+    "endingBalance": "19700.00",
+    "lowBalanceThreshold": "5000.00",
+    "thresholdSource": "default",
+    "minimumBalance": "19300.00",
+    "minimumBalanceDate": "2026-12-06",
+    "firstLowBalanceDate": null,
+    "balance": {
+      "startingBalance": "20000.00",
+      "accounts": [
+        { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+      ],
+      "accountsWithoutBalance": [],
+      "unassignedTransactionCount": 0,
+      "staleCount": 0
+    },
+    "daily": [
+      { "date": "2026-12-04", "inflow": "100.00", "outflow": "0.00", "balance": "20100.00" },
+      { "date": "2026-12-05", "inflow": "100.00", "outflow": "0.00", "balance": "20200.00" },
+      { "date": "2026-12-06", "inflow": "100.00", "outflow": "1000.00", "balance": "19300.00" },
+      { "date": "2026-12-07", "inflow": "100.00", "outflow": "0.00", "balance": "19400.00" },
+      { "date": "2026-12-08", "inflow": "100.00", "outflow": "0.00", "balance": "19500.00" },
+      { "date": "2026-12-09", "inflow": "100.00", "outflow": "0.00", "balance": "19600.00" },
+      { "date": "2026-12-10", "inflow": "100.00", "outflow": "0.00", "balance": "19700.00" }
+    ],
+    "alerts": [],
+    "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+  },
+  "delta": {
+    "endingBalance": "-1000.00",
+    "minimumBalance": "-800.00"
+  },
+  "asOf": "2026-12-03",
+  "algorithmVersion": "simulations-1.0",
+  "baseline": {
+    "asOf": "2026-12-03",
+    "algorithmVersion": "forecast-1.0",
+    "days": 7,
+    "startingBalance": "20000.00",
+    "endingBalance": "20700.00",
+    "lowBalanceThreshold": "5000.00",
+    "thresholdSource": "default",
+    "minimumBalance": "20100.00",
+    "minimumBalanceDate": "2026-12-04",
+    "firstLowBalanceDate": null,
+    "balance": {
+      "startingBalance": "20000.00",
+      "accounts": [
+        { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+      ],
+      "accountsWithoutBalance": [],
+      "unassignedTransactionCount": 0,
+      "staleCount": 0
+    },
+    "daily": [
+      { "date": "2026-12-04", "inflow": "100.00", "outflow": "0.00", "balance": "20100.00" },
+      { "date": "2026-12-05", "inflow": "100.00", "outflow": "0.00", "balance": "20200.00" },
+      { "date": "2026-12-06", "inflow": "100.00", "outflow": "0.00", "balance": "20300.00" },
+      { "date": "2026-12-07", "inflow": "100.00", "outflow": "0.00", "balance": "20400.00" },
+      { "date": "2026-12-08", "inflow": "100.00", "outflow": "0.00", "balance": "20500.00" },
+      { "date": "2026-12-09", "inflow": "100.00", "outflow": "0.00", "balance": "20600.00" },
+      { "date": "2026-12-10", "inflow": "100.00", "outflow": "0.00", "balance": "20700.00" }
+    ],
+    "alerts": [],
+    "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+  },
+  "disclaimer": "Starting cash is estimated from user-entered snapshots and recorded account activity. Baseline and scenario cash are projections, not bank balances or financial advice. The model does not account for tax changes, borrowing, investment returns, or changes in spending behavior."
+}
+~~~
+
+### `POST /api/v1/stress-test/compare`
+
+Bearer required. Send 2–5 `scenarios`. The response contains the shared baseline once.
+Each result includes its normalized scenario, its full projection, and its balance deltas.
+
+Request
+
+~~~json
+{
+  "days": 7,
+  "scenarios": [
+    { "kind": "emergency_expense", "amount": "1000.00", "date": "2026-12-06" },
+    { "kind": "income_loss", "startDate": "2026-12-06" }
+  ]
+}
+~~~
+
+`200 OK`
+
+~~~json
+{
+  "asOf": "2026-12-03",
+  "algorithmVersion": "simulations-1.0",
+  "baseline": {
+    "asOf": "2026-12-03",
+    "algorithmVersion": "forecast-1.0",
+    "days": 7,
+    "startingBalance": "20000.00",
+    "endingBalance": "20700.00",
+    "lowBalanceThreshold": "5000.00",
+    "thresholdSource": "default",
+    "minimumBalance": "20100.00",
+    "minimumBalanceDate": "2026-12-04",
+    "firstLowBalanceDate": null,
+    "balance": {
+      "startingBalance": "20000.00",
+      "accounts": [
+        { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+      ],
+      "accountsWithoutBalance": [],
+      "unassignedTransactionCount": 0,
+      "staleCount": 0
+    },
+    "daily": [
+      { "date": "2026-12-04", "inflow": "100.00", "outflow": "0.00", "balance": "20100.00" },
+      { "date": "2026-12-05", "inflow": "100.00", "outflow": "0.00", "balance": "20200.00" },
+      { "date": "2026-12-06", "inflow": "100.00", "outflow": "0.00", "balance": "20300.00" },
+      { "date": "2026-12-07", "inflow": "100.00", "outflow": "0.00", "balance": "20400.00" },
+      { "date": "2026-12-08", "inflow": "100.00", "outflow": "0.00", "balance": "20500.00" },
+      { "date": "2026-12-09", "inflow": "100.00", "outflow": "0.00", "balance": "20600.00" },
+      { "date": "2026-12-10", "inflow": "100.00", "outflow": "0.00", "balance": "20700.00" }
+    ],
+    "alerts": [],
+    "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+  },
+  "results": [
+    {
+      "scenario": {
+        "kind": "emergency_expense",
+        "amount": "1000.00",
+        "date": "2026-12-06"
+      },
+      "projected": {
+        "asOf": "2026-12-03",
+        "algorithmVersion": "forecast-1.0",
+        "days": 7,
+        "startingBalance": "20000.00",
+        "endingBalance": "19700.00",
+        "lowBalanceThreshold": "5000.00",
+        "thresholdSource": "default",
+        "minimumBalance": "19300.00",
+        "minimumBalanceDate": "2026-12-06",
+        "firstLowBalanceDate": null,
+        "balance": {
+          "startingBalance": "20000.00",
+          "accounts": [
+            { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+          ],
+          "accountsWithoutBalance": [],
+          "unassignedTransactionCount": 0,
+          "staleCount": 0
+        },
+        "daily": [
+          { "date": "2026-12-04", "inflow": "100.00", "outflow": "0.00", "balance": "20100.00" },
+          { "date": "2026-12-05", "inflow": "100.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-06", "inflow": "100.00", "outflow": "1000.00", "balance": "19300.00" },
+          { "date": "2026-12-07", "inflow": "100.00", "outflow": "0.00", "balance": "19400.00" },
+          { "date": "2026-12-08", "inflow": "100.00", "outflow": "0.00", "balance": "19500.00" },
+          { "date": "2026-12-09", "inflow": "100.00", "outflow": "0.00", "balance": "19600.00" },
+          { "date": "2026-12-10", "inflow": "100.00", "outflow": "0.00", "balance": "19700.00" }
+        ],
+        "alerts": [],
+        "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+      },
+      "delta": {
+        "endingBalance": "-1000.00",
+        "minimumBalance": "-800.00"
+      }
+    },
+    {
+      "scenario": {
+        "kind": "income_loss",
+        "startDate": "2026-12-06"
+      },
+      "projected": {
+        "asOf": "2026-12-03",
+        "algorithmVersion": "forecast-1.0",
+        "days": 7,
+        "startingBalance": "20000.00",
+        "endingBalance": "20200.00",
+        "lowBalanceThreshold": "5000.00",
+        "thresholdSource": "default",
+        "minimumBalance": "20100.00",
+        "minimumBalanceDate": "2026-12-04",
+        "firstLowBalanceDate": null,
+        "balance": {
+          "startingBalance": "20000.00",
+          "accounts": [
+            { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+          ],
+          "accountsWithoutBalance": [],
+          "unassignedTransactionCount": 0,
+          "staleCount": 0
+        },
+        "daily": [
+          { "date": "2026-12-04", "inflow": "100.00", "outflow": "0.00", "balance": "20100.00" },
+          { "date": "2026-12-05", "inflow": "100.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-06", "inflow": "0.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-07", "inflow": "0.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-08", "inflow": "0.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-09", "inflow": "0.00", "outflow": "0.00", "balance": "20200.00" },
+          { "date": "2026-12-10", "inflow": "0.00", "outflow": "0.00", "balance": "20200.00" }
+        ],
+        "alerts": [],
+        "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+      },
+      "delta": {
+        "endingBalance": "-500.00",
+        "minimumBalance": "0.00"
+      }
+    }
+  ],
+  "disclaimer": "Starting cash is estimated from user-entered snapshots and recorded account activity. Baseline and scenario cash are projections, not bank balances or financial advice. The model does not account for tax changes, borrowing, investment returns, or changes in spending behavior."
+}
+~~~
+
+## Digital Twin
+
+### `POST /api/v1/simulations/what-if`
+
+Bearer required. No query parameters. Supply `months` (1–3) and 1–12
+`adjustments` with `kind` (`extra_income` or `extra_expense`), positive `amount`, and
+`date` inside the next requested complete calendar months (IST). Each adjustment happens once.
+
+`basis.actualMonthToDate` aggregates recorded transactions, while `basis.balance` carries
+entered balance snapshots and their estimated roll-forward. `baseline` is the existing
+unadjusted monthly estimate, and `projected` is the hypothetical result. `delta` is
+projected minus baseline. Monthly income, expenses, and investments are calculated from the
+monthly forecast plus adjustments. Month-end cash comes from the daily projection with its
+existing paise rounding. A dated adjustment affects later closing balances even if it has
+no effect on those later months' flow totals.
+
+`basis.balanceLedgerStart` gives the start of the loaded ledger window.
+`basis.hasSnapshotsBeforeLedger` warns that some starting cash estimates may omit activity.
+Without an eligible balance, the endpoint still returns monthly flows, with
+`projectedClosingBalance` null in baseline, projected, and delta. Demo records are excluded.
+The read-only session and owner scoping are the same as for Stress Test. The API does not
+store scenarios, apply account changes, or write transactions.
+
+Errors: `401 NOT_AUTHENTICATED`, `422 VALIDATION_ERROR`, `422 UNKNOWN_QUERY_PARAMETER`,
+`422 SIMULATION_AMOUNT_OUT_OF_RANGE`, and shared database errors.
+
+Request
+
+~~~json
+{
+  "months": 1,
+  "adjustments": [
+    { "kind": "extra_income", "amount": "5000.00", "date": "2027-01-15" }
+  ]
+}
+~~~
+
+`200 OK`
+
+~~~json
+{
+  "asOf": "2026-12-03",
+  "algorithmVersion": "simulations-1.0",
+  "horizonMonths": 1,
+  "adjustments": [
+    { "kind": "extra_income", "amount": "5000.00", "date": "2027-01-15" }
+  ],
+  "basis": {
+    "historyMonths": [
+      "2026-11"
+    ],
+    "confidence": {
+      "level": "low",
+      "checks": [
+        { "code": "history_months", "met": false, "message": "1 of the last 3 full months have transactions (needs 3)." },
+        { "code": "recurring_coverage", "met": false, "message": "No expenses last month to compare." },
+        { "code": "regular_income", "met": false, "message": "Not enough months of income to judge regularity." }
+      ]
+    },
+    "balance": {
+      "startingBalance": "20000.00",
+      "accounts": [
+        { "accountId": "00000000-0000-0000-0000-000000000011", "name": "Example savings", "enteredBalance": "20000.00", "balanceAsOf": "2026-12-03", "balanceToday": "20000.00", "isStale": false }
+      ],
+      "accountsWithoutBalance": [],
+      "unassignedTransactionCount": 0,
+      "staleCount": 0
+    },
+    "actualMonthToDate": {
+      "income": "0.00",
+      "expenses": "0.00",
+      "investments": "0.00",
+      "month": "2026-12"
+    },
+    "balanceLedgerStart": "2026-06-01",
+    "hasSnapshotsBeforeLedger": false
+  },
+  "months": [
+    {
+      "month": "2027-01",
+      "baseline": {
+        "income": "3100.00",
+        "expenses": "0.00",
+        "investments": "0.00",
+        "netSurplus": "3100.00",
+        "cashAfterInvestments": "3100.00",
+        "projectedClosingBalance": "25900.00"
+      },
+      "projected": {
+        "income": "8100.00",
+        "expenses": "0.00",
+        "investments": "0.00",
+        "netSurplus": "8100.00",
+        "cashAfterInvestments": "8100.00",
+        "projectedClosingBalance": "30900.00"
+      },
+      "delta": {
+        "income": "5000.00",
+        "expenses": "0.00",
+        "investments": "0.00",
+        "netSurplus": "5000.00",
+        "cashAfterInvestments": "5000.00",
+        "projectedClosingBalance": "5000.00"
+      }
+    }
+  ],
+  "disclaimer": "Starting cash is estimated from user-entered snapshots and recorded account activity. Baseline and scenario cash are projections, not bank balances or financial advice. The model does not account for tax changes, borrowing, investment returns, or changes in spending behavior."
+}
+~~~
+
+
+## Other planned work
 
 | Phase | Endpoints |
 |---|---|
-| later in 1.x | Custom categories, goals CRUD, `POST /transactions/import` (CSV) |
+| later in 1.x | Custom categories, goals CRUD |
 | 2 (M1) | Rejecting a recurring candidate (awaiting a migration). The dashboard's `upcomingBills` is switched on in M6 (dashboard v0.4). |
-| 2 | `GET /health-score/history`, dismissing leaks, dashboard v0.4 (M6) |
-| 3 | Forecasts beyond 3 months, `GET /stress-test/scenarios`, `POST /stress-test`, `POST /simulations/what-if`, `GET /simulations/{id}` |
+| 2 | `GET /health-score/history`, dismissing leaks |
+| 3 | Forecasts beyond 3 months, scenario catalog and saved simulation history |
 | 4 | `POST /copilot/chat`, `GET /copilot/conversations` |
 
 ## Changelog
 
 | Date | Change |
 |---|---|
+| 2026-12-03 | **Batch 4:** Added read-only Stress Test, independent scenario comparison, and Digital Twin endpoints. Existing forecast response shapes are unchanged. |
+| 2026-12-03 | **Batch 3:** Implemented owner-scoped CSV preview, confirmation and history. Added statement-import migration `0004`, applied and verified on disposable PostgreSQL. |
+| 2026-12-03 | **Contract v0.5:** current auth and financial routes, Batch 1.1 dataset rules and test status, plus proposals for CSV statement import, Stress Test and Digital Twin. Existing wire shapes are unchanged. |
+| 2026-12-02 | **Dashboard contract v0.4 (`dashboard-1.1`), additive, awaiting Sahil's sign-off:** `availability.reasons`; real `healthScore` (M5), `upcomingBills` / `upcomingBillsTotal` (M1) and `leaks` / `leaksMonthlyTotal` (M3, actual costs only); `leaks[].basis`. v0.3 figures unchanged. |
 | 2026-12-02 | **Phase 2 M4 + M5 (forecasting, health score), additive:** `GET /api/v1/forecast`, `GET /api/v1/forecast/cashflow`, `GET /api/v1/health-score`; error code `BALANCE_REQUIRED`. No database change. |
 | 2026-12-02 | **Phase 2 M2 + M3 (budgets, spending insights), additive:** `GET`/`POST /api/v1/budgets`, `PATCH`/`DELETE /api/v1/budgets/{id}`, `GET /api/v1/budgets/recommendations`, `GET /api/v1/insights/spending`, `/insights/leaks`, `/insights/alerts`, `/insights/summary`; error codes `BUDGET_NOT_FOUND`, `BUDGET_ALREADY_EXISTS`, `CATEGORY_NOT_EXPENSE`; `INVALID_MONTH` also used for `month`. No database change. |
 | 2026-12-02 | **Phase 2 M1 (recurring payments), additive:** `GET`/`POST /api/v1/recurring`, `PATCH`/`DELETE /api/v1/recurring/{id}`, `GET /api/v1/recurring/candidates`, `POST /api/v1/recurring/candidates/confirm`, `GET /api/v1/recurring/upcoming`; shared alert shape; error codes `RECURRING_NOT_FOUND`, `CANDIDATE_NOT_FOUND`, `RECURRING_ALREADY_TRACKED`, `INVALID_SCHEDULE`, `DATA_CONFLICT`. No database change. |
