@@ -9,7 +9,8 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.db.scoping import get_owned, get_visible_category, owned_select
+from app.db.financial_scope import financial_select, get_financial_owned
+from app.db.scoping import get_owned, get_visible_category
 from app.models.account import Account
 from app.models.category import Category
 from app.models.enums import TxnSource, TxnType
@@ -62,7 +63,7 @@ def _filter_conditions(f: TransactionFilters) -> list[ColumnElement[bool]]:
 def list_query(user_id: UUID, f: TransactionFilters) -> Select[tuple[Transaction]]:
     """Newest first; created_at and id break ties so pagination is stable."""
     return (
-        owned_select(Transaction, user_id)
+        financial_select(Transaction, user_id)
         .where(*_filter_conditions(f))
         .order_by(Transaction.txn_date.desc(), Transaction.created_at.desc(), Transaction.id.desc())
     )
@@ -70,7 +71,7 @@ def list_query(user_id: UUID, f: TransactionFilters) -> Select[tuple[Transaction
 
 def count_query(user_id: UUID, f: TransactionFilters) -> Select[tuple[int]]:
     return select(func.count()).select_from(
-        owned_select(Transaction, user_id).where(*_filter_conditions(f)).subquery()
+        financial_select(Transaction, user_id).where(*_filter_conditions(f)).subquery()
     )
 
 
@@ -89,7 +90,7 @@ def _not_found() -> AppError:
 
 
 def get_transaction(db: Session, user_id: UUID, txn_id: UUID) -> Transaction:
-    txn = get_owned(db, Transaction, txn_id, user_id)
+    txn = get_financial_owned(db, Transaction, txn_id, user_id)
     if txn is None:
         raise _not_found()
     return txn
@@ -104,9 +105,14 @@ def _resolve_category(db: Session, user_id: UUID, category_id: UUID | None) -> C
     return category
 
 
-def _check_account(db: Session, user_id: UUID, account_id: UUID | None) -> None:
-    if account_id is not None and get_owned(db, Account, account_id, user_id) is None:
-        raise AppError(404, "ACCOUNT_NOT_FOUND", "Account not found")
+def _check_account(
+    db: Session, user_id: UUID, account_id: UUID | None, *, is_demo: bool = False
+) -> None:
+    if account_id is None:
+        return
+    account = get_owned(db, Account, account_id, user_id)
+    if account is None or account.is_demo != is_demo:
+        raise AppError(404, "ACCOUNT_NOT_FOUND", "Account not found in this dataset")
 
 
 def _check_category_matches(category: Category | None, txn_type: TxnType) -> None:
@@ -147,7 +153,7 @@ def update_transaction(
         category = txn.category
     _check_category_matches(category, changes.get("txn_type", txn.txn_type))
     if "account_id" in changes:
-        _check_account(db, user_id, changes["account_id"])
+        _check_account(db, user_id, changes["account_id"], is_demo=txn.source == TxnSource.DEMO)
 
     for key, value in changes.items():
         setattr(txn, key, value)

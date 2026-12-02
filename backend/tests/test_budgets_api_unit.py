@@ -109,7 +109,7 @@ def env(client, monkeypatch):
     monkeypatch.setattr(svc, "_rows", rows)
     monkeypatch.setattr(svc, "_categories", lambda db, user_id: CATEGORIES)
     monkeypatch.setattr(svc, "fetch_records", fetch_records)
-    monkeypatch.setattr(svc, "get_owned", get_owned)
+    monkeypatch.setattr(svc, "get_financial_owned", get_owned)
     monkeypatch.setattr(svc, "today_ist", lambda: AS_OF)
     app.dependency_overrides[get_current_user] = lambda: _User()
     app.dependency_overrides[get_db] = lambda: state["session"]

@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core.money import format_inr, format_money, quantize_money, ratio_to_json
 from app.core.time import today_ist
-from app.db.scoping import get_owned, owned_select
+from app.db.financial_scope import financial_select, get_financial_owned
+from app.db.scoping import owned_columns_select, owned_select
 from app.engines import recurring as engine
 from app.engines import schedule
 from app.engines.merchant import base_key, key_base, with_suffix
-from app.models.enums import Frequency, RecurringSource, TxnType
+from app.models.enums import Frequency, RecurringSource, TxnSource, TxnType
 from app.models.recurring import RecurringPayment
 from app.models.transaction import Transaction
 from app.schemas.common import Alert
@@ -59,7 +60,7 @@ def to_tracked(p: RecurringPayment) -> engine.TrackedPayment:
 
 
 def _tracked_rows(db: Session, user_id: UUID) -> list[RecurringPayment]:
-    stmt = owned_select(RecurringPayment, user_id).order_by(
+    stmt = financial_select(RecurringPayment, user_id).order_by(
         RecurringPayment.name, RecurringPayment.id
     )
     return list(db.scalars(stmt))
@@ -96,6 +97,10 @@ def _check_schedule(
     return day_of_month or start_date.day
 
 
+def _all_tracked_rows(db: Session, user_id: UUID) -> list[RecurringPayment]:
+    return list(db.scalars(owned_select(RecurringPayment, user_id)))
+
+
 def _allocate_key(
     db: Session,
     user_id: UUID,
@@ -107,6 +112,7 @@ def _allocate_key(
     account_id: UUID | None,
     exclude_id: UUID | None = None,
     preferred: str | None = None,
+    is_demo: bool = False,
 ) -> str | None:
     """Matching key for a tracked payment.
 
@@ -119,9 +125,9 @@ def _allocate_key(
     base = base_key(txn_type, merchant)
     if base is None:
         return None
-    others = [p for p in _tracked_rows(db, user_id) if p.id != exclude_id]
+    others = [p for p in _all_tracked_rows(db, user_id) if p.id != exclude_id]
     for p in others:
-        if engine.is_same_payment(
+        if p.is_demo == is_demo and engine.is_same_payment(
             base_key(p.txn_type, p.merchant), p.amount,
             schedule.slot_of(p.frequency, p.day_of_month, p.start_date), p.account_id,
             base, amount, slot, account_id,
@@ -225,7 +231,7 @@ def create_recurring(db: Session, user_id: UUID, data: RecurringCreate) -> Recur
 def update_recurring(
     db: Session, user_id: UUID, payment_id: UUID, data: RecurringUpdate
 ) -> RecurringPayment:
-    payment = get_owned(db, RecurringPayment, payment_id, user_id)
+    payment = get_financial_owned(db, RecurringPayment, payment_id, user_id)
     if payment is None:
         raise _not_found()
     changes = data.model_dump(exclude_unset=True)
@@ -243,7 +249,7 @@ def update_recurring(
         category = _resolve_category(db, user_id, merged["category_id"])
         _check_category_matches(category, merged["txn_type"])
     if "account_id" in changes:
-        _check_account(db, user_id, merged["account_id"])
+        _check_account(db, user_id, merged["account_id"], is_demo=payment.is_demo)
     changes["day_of_month"] = _check_schedule(
         merged["frequency"], day, merged["start_date"], merged["end_date"]
     )
@@ -257,6 +263,7 @@ def update_recurring(
             slot=schedule.slot_of(merged["frequency"], changes["day_of_month"],
                                   merged["start_date"]),
             account_id=merged["account_id"], exclude_id=payment.id, preferred=payment.match_key,
+            is_demo=payment.is_demo,
         )  # fmt: skip
     for field, value in changes.items():
         setattr(payment, field, value)
@@ -265,7 +272,7 @@ def update_recurring(
 
 def delete_recurring(db: Session, user_id: UUID, payment_id: UUID) -> None:
     """Deletes the tracked payment. Its transactions are kept and simply unlinked."""
-    payment = get_owned(db, RecurringPayment, payment_id, user_id)
+    payment = get_financial_owned(db, RecurringPayment, payment_id, user_id)
     if payment is None:
         raise _not_found()
     db.execute(
@@ -346,14 +353,22 @@ def confirm_candidate(
             "No current recurring-payment candidate has this matchKey",
             {"matchKey": data.match_key},
         )
+    source = db.scalar(
+        owned_columns_select(Transaction, user_id, Transaction.source).where(
+            Transaction.id == candidate.transaction_ids[0]
+        )
+    )
+    if source is None:
+        raise AppError(404, "CANDIDATE_NOT_FOUND", "Candidate transaction no longer exists")
+    is_demo = source == TxnSource.DEMO
     key = _allocate_key(
         db, user_id, txn_type=candidate.txn_type, merchant=candidate.merchant,
         amount=candidate.latest_amount, slot=candidate.slot, account_id=candidate.account_id,
-        preferred=candidate.match_key,
+        preferred=candidate.match_key, is_demo=is_demo,
     )  # fmt: skip
     payment = RecurringPayment(
         user_id=user_id,
-        is_demo=False,
+        is_demo=is_demo,
         source=RecurringSource.DETECTED,
         match_key=key,
         name=(data.name or candidate.name)[:80],

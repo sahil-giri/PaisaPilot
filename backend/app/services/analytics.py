@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.core.time import month_end, month_start, today_ist
-from app.db.scoping import owned_columns_select, visible_categories_select
+from app.db.financial_scope import financial_select
+from app.db.scoping import visible_categories_select
 from app.engines import analytics as engine
 from app.models.transaction import Transaction
 
@@ -46,7 +47,7 @@ def parse_month(value: str | None) -> date:
 
 
 def records_query(user_id: UUID, start: date, end: date) -> Select:
-    return owned_columns_select(
+    return financial_select(
         Transaction,
         user_id,
         Transaction.txn_date,
@@ -85,7 +86,7 @@ def ledger_query(user_id: UUID, start: date, end: date) -> Select:
     """Like records_query, plus the details Phase 2 matching needs (ids, account, payment
     mode, reference, linked recurring payment). Ordered by date, then id."""
     return (
-        owned_columns_select(
+        financial_select(
             Transaction,
             user_id,
             Transaction.id,

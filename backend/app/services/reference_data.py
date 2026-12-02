@@ -5,7 +5,8 @@ from uuid import UUID
 from sqlalchemy import Select, case
 from sqlalchemy.orm import Session
 
-from app.db.scoping import owned_select, visible_categories_select
+from app.db.financial_scope import financial_select
+from app.db.scoping import visible_categories_select
 from app.models.account import Account
 from app.models.category import Category
 from app.models.enums import TxnType
@@ -25,7 +26,7 @@ def list_categories(db: Session, user_id: UUID, kind: TxnType | None = None) -> 
 
 
 def accounts_query(user_id: UUID) -> Select[tuple[Account]]:
-    return owned_select(Account, user_id).order_by(Account.name, Account.id)
+    return financial_select(Account, user_id).order_by(Account.name, Account.id)
 
 
 def list_accounts(db: Session, user_id: UUID) -> list[Account]:

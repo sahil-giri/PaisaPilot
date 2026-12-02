@@ -61,6 +61,8 @@ python -m app.demo.seed --email demo@paisapilot.local
 Add `--reset` to replace previously loaded demo data. You'll be asked to type `RESET DEMO DATA`.
 Accounts containing any real data are refused, and only demo-marked rows are ever deleted.
 
+Financial reports and lists use only demo rows while the signed-in user has no real financial records. As soon as any real record exists, they use only real rows, even if the requested date range contains no real activity. Manual and imported transactions both count as real. The existing demo rows stay in place, and a demo-only account remains available for demonstrations. A user with no financial records sees empty results.
+
 Regenerate the response examples in `docs/API_CONTRACT.md` (no database needed):
 
 ```powershell

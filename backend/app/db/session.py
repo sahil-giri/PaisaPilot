@@ -3,6 +3,7 @@
 from collections.abc import Iterator
 from functools import lru_cache
 
+from fastapi import Request
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
@@ -55,12 +56,19 @@ def _session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def get_db() -> Iterator[Session]:
+@lru_cache
+def _reporting_engine(engine: Engine) -> Engine:
+    return engine.execution_options(isolation_level="REPEATABLE READ")
+
+
+def get_db(request: Request) -> Iterator[Session]:
     """FastAPI dependency yielding a session. Rolls back on error; callers commit explicitly."""
     engine = get_engine()
     if engine is None:
         raise AppError(503, "DATABASE_NOT_CONFIGURED", "Database is not configured")
-    session = _session_factory(engine)()
+    # Reports read several tables. Keep one snapshot if a concurrent request adds real data.
+    bind = _reporting_engine(engine) if request.method == "GET" else engine
+    session = _session_factory(bind)()
     try:
         yield session
     except Exception:

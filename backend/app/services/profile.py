@@ -4,11 +4,12 @@ authenticated user's id, which always comes from the token, never from the reque
 import uuid
 from uuid import UUID
 
-from sqlalchemy import Insert, func, literal_column
+from sqlalchemy import Insert, func, literal_column, or_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.db.scoping import owned_select
+from app.core.errors import AppError
+from app.db.financial_scope import financial_select, has_real_finance
 from app.models.profile import FinancialProfile
 from app.schemas.profile import PROFILE_FIELDS, ProfileOut, ProfileUpdate
 
@@ -32,7 +33,7 @@ def _to_out(row) -> ProfileOut:
 def get_profile(db: Session, user_id: UUID) -> ProfileOut:
     """Read-only. Returns the defaults with exists=false when there is no profile yet; it
     never inserts a row."""
-    profile = db.scalar(owned_select(FinancialProfile, user_id))
+    profile = db.scalar(financial_select(FinancialProfile, user_id))
     return _to_out(profile) if profile is not None else ProfileOut.defaults()
 
 
@@ -56,6 +57,7 @@ def upsert_statement(user_id: UUID, data: ProfileUpdate) -> Insert:
     )
     stmt = stmt.on_conflict_do_update(
         constraint=PROFILE_USER_CONSTRAINT,
+        where=or_(FinancialProfile.is_demo.is_(False), ~has_real_finance(user_id)),
         set_={
             **{field: stmt.excluded[field] for field in PROFILE_FIELDS},
             "updated_at": func.now(),
@@ -69,6 +71,9 @@ def upsert_statement(user_id: UUID, data: ProfileUpdate) -> Insert:
 
 def upsert_profile(db: Session, user_id: UUID, data: ProfileUpdate) -> tuple[ProfileOut, bool]:
     """Create or replace the user's profile. Returns (profile, inserted)."""
-    row = db.execute(upsert_statement(user_id, data)).one()
+    row = db.execute(upsert_statement(user_id, data)).one_or_none()
+    if row is None:
+        db.rollback()
+        raise AppError(409, "DEMO_PROFILE_EXISTS", "This account already has a saved demo profile")
     db.commit()
     return _to_out(row), bool(row.inserted)

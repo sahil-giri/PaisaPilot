@@ -17,6 +17,7 @@ from app.api.deps import get_current_user
 from app.core.errors import AppError
 from app.db.session import get_db
 from app.main import app
+from app.models.account import Account
 from app.models.enums import Frequency, RecurringKind, RecurringSource, TxnType
 from app.models.recurring import RecurringPayment
 from app.services import recurring as svc
@@ -40,11 +41,15 @@ class FakeSession:
     def __init__(self, commit_error: Exception | None = None):
         self.calls: list[tuple[str, object]] = []
         self.commit_error = commit_error
+        self.candidate_source = "manual"
 
     def add(self, obj):
         self.calls.append(("add", obj))
         if obj.id is None:
             obj.id = uuid.uuid4()
+
+    def scalar(self, stmt):
+        return self.candidate_source
 
     def commit(self):
         self.calls.append(("commit", None))
@@ -112,7 +117,8 @@ def env(client, monkeypatch):
         tx_svc, "get_owned",
         lambda db, model, oid, user_id: state["accounts"].get(oid) if user_id == USER else None,
     )  # fmt: skip
-    monkeypatch.setattr(svc, "get_owned", get_owned)
+    monkeypatch.setattr(svc, "get_financial_owned", get_owned)
+    monkeypatch.setattr(svc, "_all_tracked_rows", svc._tracked_rows)
     app.dependency_overrides[get_current_user] = lambda: _User()
     app.dependency_overrides[get_db] = lambda: state["session"]
     yield client, state
@@ -348,6 +354,15 @@ def test_confirm_with_custom_name_and_kind(env):
     assert r.json()["name"] == "Netflix Premium" and r.json()["kind"] == "subscription"
 
 
+def test_confirm_demo_candidate_keeps_demo_marker(env):
+    client, state = env
+    state["ledger"] = _netflix_history()
+    state["session"].candidate_source = "demo"
+    response = client.post(f"{URL}/candidates/confirm", json={"matchKey": "expense:netflix"})
+    assert response.status_code == 201
+    assert state["session"].calls[0][1].is_demo is True
+
+
 def test_confirm_unknown_candidate_is_404(env):
     client, _ = env
     r = client.post(f"{URL}/candidates/confirm", json={"matchKey": "expense:nobody"})
@@ -470,7 +485,7 @@ def test_create_with_valid_category_and_account(env):
     client, state = env
     cat, acc = uuid.uuid4(), uuid.uuid4()
     state["categories"][cat] = _category()
-    state["accounts"][acc] = object()
+    state["accounts"][acc] = Account(is_demo=False)
     r = client.post(URL, json={**NETFLIX, "categoryId": str(cat), "accountId": str(acc)})
     assert r.status_code == 201, r.text
     assert (r.json()["categoryId"], r.json()["accountId"]) == (str(cat), str(acc))
@@ -534,7 +549,7 @@ def test_two_sips_same_merchant_and_amount_on_different_days_are_allowed(env):
 def test_same_day_same_amount_different_accounts_are_allowed(env):
     client, state = env
     a1, a2 = uuid.uuid4(), uuid.uuid4()
-    state["accounts"][a2] = object()
+    state["accounts"][a2] = Account(is_demo=False)
     state["rows"].append(_sip_row(account_id=a1))
     r = client.post(URL, json={**SIP, "accountId": str(a2)})
     assert r.status_code == 201
@@ -570,7 +585,7 @@ def test_key_collisions_get_a_numbered_suffix(env):
     for key in keys:
         state["rows"].append(_sip_row(match_key=key, account_id=uuid.uuid4()))
     acc = uuid.uuid4()
-    state["accounts"][acc] = object()
+    state["accounts"][acc] = Account(is_demo=False)
     r = client.post(URL, json={**SIP, "accountId": str(acc)})
     assert r.status_code == 201
     assert state["session"].calls[0][1].match_key == "investment:zerodha coin:d05:2"

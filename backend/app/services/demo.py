@@ -4,8 +4,8 @@ Safety rules (enforced here, and again in the API/CLI layers):
 1. Every read, insert and delete is filtered by the target user's id.
 2. Demo rows are marked (transactions.source = 'demo'; is_demo = true elsewhere). Reset deletes
    only marked rows, never anything else.
-3. If the user has ANY non-demo financial data, loading and resetting are both refused, so real
-   data is never mixed with, overwritten by, or deleted alongside demo data.
+3. If the user has ANY non-demo financial data, loading and resetting are both refused, so the
+   development loader cannot overwrite real data. Reporting selects one dataset independently.
 4. Replacing existing demo data requires reset=True plus the exact confirmation phrase.
 5. Only allowed when ENVIRONMENT=development.
 """
@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.db.financial_scope import DEMO_MARKERS
 from app.demo.generator import DemoDataset, generate_demo_dataset, next_due
 from app.models.account import Account
 from app.models.budget import Budget
@@ -31,15 +32,8 @@ from app.models.transaction import Transaction
 
 RESET_CONFIRMATION = "RESET DEMO DATA"
 
-# (model, condition that marks a row as demo data)
-_FLAGGED = (
-    (Transaction, Transaction.source == TxnSource.DEMO),
-    (Budget, Budget.is_demo.is_(True)),
-    (FinancialGoal, FinancialGoal.is_demo.is_(True)),
-    (RecurringPayment, RecurringPayment.is_demo.is_(True)),
-    (Account, Account.is_demo.is_(True)),
-    (FinancialProfile, FinancialProfile.is_demo.is_(True)),
-)  # deletion order respects foreign keys
+# This order respects foreign keys during an explicitly confirmed development reset.
+_FLAGGED = tuple(DEMO_MARKERS.items())
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core.money import format_inr, format_money, ratio_to_json
 from app.core.time import add_months, month_end, month_start, today_ist
-from app.db.scoping import get_owned, owned_select, visible_categories_select
+from app.db.financial_scope import financial_select, get_financial_owned
+from app.db.scoping import visible_categories_select
 from app.engines import budgets as engine
 from app.models.budget import Budget
 from app.models.category import Category
@@ -87,7 +88,7 @@ def _not_found() -> AppError:
 
 
 def _rows(db: Session, user_id: UUID, month: date) -> list[Budget]:
-    return list(db.scalars(owned_select(Budget, user_id).where(Budget.month == month)))
+    return list(db.scalars(financial_select(Budget, user_id).where(Budget.month == month)))
 
 
 def _usage(
@@ -246,7 +247,7 @@ def create_budget(
 def update_budget(
     db: Session, user_id: UUID, budget_id: UUID, data: BudgetUpdate, as_of: date | None = None
 ) -> BudgetOut:
-    budget = get_owned(db, Budget, budget_id, user_id)
+    budget = get_financial_owned(db, Budget, budget_id, user_id)
     if budget is None:
         raise _not_found()
     budget.limit_amount = data.limit_amount
@@ -256,7 +257,7 @@ def update_budget(
 
 
 def delete_budget(db: Session, user_id: UUID, budget_id: UUID) -> None:
-    budget = get_owned(db, Budget, budget_id, user_id)
+    budget = get_financial_owned(db, Budget, budget_id, user_id)
     if budget is None:
         raise _not_found()
     db.delete(budget)

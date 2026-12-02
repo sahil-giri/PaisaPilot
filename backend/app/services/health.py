@@ -8,7 +8,8 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.core.time import add_months, month_end, month_start, today_ist
-from app.db.scoping import owned_select, visible_categories_select
+from app.db.financial_scope import financial_select
+from app.db.scoping import visible_categories_select
 from app.engines import budgets as budget_engine
 from app.engines import forecast as forecast_engine
 from app.engines import health as engine
@@ -26,7 +27,7 @@ HEALTH_LEDGER_MONTHS = 7  # 6 months of history for last month's score too
 def _budget_rows(db: Session, user_id: UUID, as_of: date) -> list[Budget]:
     """Budgets of the two months before as_of's month (for today's and last month's score)."""
     first = add_months(month_start(as_of), -2)
-    stmt = owned_select(Budget, user_id).where(
+    stmt = financial_select(Budget, user_id).where(
         Budget.month >= first, Budget.month < month_start(as_of)
     )
     return list(db.scalars(stmt))
@@ -39,7 +40,7 @@ def _essential_categories(db: Session, user_id: UUID) -> frozenset[UUID]:
 def _emergency_goals(db: Session, user_id: UUID) -> list[FinancialGoal]:
     return [
         g
-        for g in db.scalars(owned_select(FinancialGoal, user_id))
+        for g in db.scalars(financial_select(FinancialGoal, user_id))
         if g.goal_type == GoalType.EMERGENCY_FUND and g.status == GoalStatus.ACTIVE
     ]
 

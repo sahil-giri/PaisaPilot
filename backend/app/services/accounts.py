@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.core.money import format_money
-from app.db.scoping import owned_select
+from app.db.financial_scope import financial_select
 from app.models.account import Account
 from app.models.enums import AccountType
 from app.schemas.account import AccountCreate, AccountUpdate
@@ -50,7 +50,7 @@ def _get_owned_for_update(db: Session, user_id: UUID, account_id: UUID) -> Accou
     rollback, so concurrent PATCHes of one account run one after another and each checks the
     rules against the latest committed row (populate_existing refreshes any cached copy)."""
     stmt = (
-        owned_select(Account, user_id)
+        financial_select(Account, user_id)
         .where(Account.id == account_id)
         .with_for_update()
         .execution_options(populate_existing=True)

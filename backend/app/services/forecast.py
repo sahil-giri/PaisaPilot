@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import AppError
 from app.core.money import format_inr, format_money, quantize_money
 from app.core.time import add_months, month_end, month_start, today_ist
-from app.db.scoping import owned_select
+from app.db.financial_scope import financial_select
 from app.engines import forecast as engine
 from app.engines.analytics import TxnRecord
 from app.engines.recurring import TrackedPayment
@@ -58,9 +58,9 @@ def load_finance(
             engine.AccountSnapshot(
                 a.id, a.name, a.account_type, a.current_balance, a.balance_as_of, a.is_active
             )
-            for a in db.scalars(owned_select(Account, user_id))
+            for a in db.scalars(financial_select(Account, user_id))
         ],
-        profile=db.scalar(owned_select(FinancialProfile, user_id)),
+        profile=db.scalar(financial_select(FinancialProfile, user_id)),
     )
 
 

@@ -56,7 +56,7 @@ class FakeSession:
 
     def execute(self, stmt):
         self.calls.append(("execute", stmt))
-        return SimpleNamespace(one=lambda: self.returned)
+        return SimpleNamespace(one_or_none=lambda: self.returned)
 
     def commit(self):
         self.calls.append(("commit", None))
@@ -159,7 +159,7 @@ def test_upsert_statement_shape():
     sql = compiled(svc.upsert_statement(USER_A, ProfileUpdate.model_validate(FULL)))
     assert sql.startswith("INSERT INTO financial_profiles")
     assert "ON CONFLICT ON CONSTRAINT uq_financial_profiles_user_id DO UPDATE SET" in sql
-    set_clause = sql.split("DO UPDATE SET", 1)[1].split("RETURNING", 1)[0].replace(" ", "")
+    set_clause = sql.split("DO UPDATE SET", 1)[1].split(" WHERE ", 1)[0].replace(" ", "")
     set_cols = {part.split("=")[0] for part in set_clause.split(",")}
     assert set_cols == {
         "monthly_income", "income_type", "dependents", "city_tier", "tax_regime",
