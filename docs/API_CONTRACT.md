@@ -103,10 +103,19 @@ Branch on `error.code`, not on `message` (messages may be reworded).
 | `NEGATIVE_BALANCE_NOT_ALLOWED` | 422 | A negative `currentBalance` on an account that is not `credit_card` or `loan`; `details` has `accountType` and `currentBalance` |
 | `INVALID_DATE_RANGE` | 422 | `dateFrom` is after `dateTo` |
 | `DATE_RANGE_TOO_LARGE` | 422 | Analytics range longer than 731 days |
-| `INVALID_MONTH` | 422 | `endMonth` is malformed or in the future |
+| `INVALID_MONTH` | 422 | `endMonth` / `month` is malformed or out of range (in the future for analytics and insights; more than 12 months ahead for budgets) |
+| `BUDGET_NOT_FOUND` | 404 | No such budget **for this user** |
+| `BUDGET_ALREADY_EXISTS` | 409 | That category already has a budget for that month; `details.budgetId` when known |
+| `CATEGORY_NOT_EXPENSE` | 422 | Budgets can only be set for expense categories |
 | `CONFIRMATION_REQUIRED` | 422 | Demo reset without the exact confirmation phrase |
 | `DEMO_DATA_EXISTS` | 409 | Demo data already loaded; reset needed |
 | `USER_HAS_REAL_DATA` | 409 | Demo data refused because the account has real data |
+| `RECURRING_NOT_FOUND` | 404 | No such recurring payment **for this user** |
+| `CANDIDATE_NOT_FOUND` | 404 | `matchKey` is not one of your current recurring-payment candidates |
+| `RECURRING_ALREADY_TRACKED` | 409 | The same payment (same type and merchant, amount within 15%, same schedule, compatible account) is already tracked; `details.recurringPaymentId` when known |
+| `DATA_CONFLICT` | 409 | The data changed while saving (e.g. a referenced category or account was deleted meanwhile); reload and retry |
+| `BALANCE_REQUIRED` | 422 | Cash-flow projection needs at least one liquid account with a current balance |
+| `INVALID_SCHEDULE` | 422 | `endDate` before `startDate`, or `dayOfMonth` sent for a weekly payment |
 | `DATABASE_NOT_CONFIGURED` | 503 | Server has no database configured |
 | `DATABASE_UNAVAILABLE` | 503 | Database unreachable |
 | `INTERNAL_ERROR` | 500 | Unexpected server error |
@@ -876,6 +885,690 @@ Display labels for these fields are in [`FRONTEND_INTEGRATION.md`](FRONTEND_INTE
 
 ---
 
+## Recurring payments (Phase 2 M1)
+
+Payments that repeat: salary, rent, EMIs, SIPs, bills and subscriptions. All endpoints require
+`Authorization: Bearer <accessToken>` and only see the caller's data; another user's payment
+returns `404 RECURRING_NOT_FOUND`. Nothing is tracked automatically: detected patterns are
+**candidates** until the user confirms them.
+
+### Recurring payment object
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | |
+| `name` | string | 1–80 characters |
+| `kind` | enum | `salary`, `rent`, `emi`, `sip`, `bill`, `subscription`, `insurance`, `other` |
+| `txnType` | enum | `expense`, `income` or `investment` (never `transfer`) |
+| `amount` | money string | Positive; the expected amount per payment |
+| `frequency` | enum | `weekly`, `monthly`, `quarterly`, `yearly` |
+| `dayOfMonth` | integer or `null` | 1–31 (clamped to short months: 31 → 30 Apr, 28/29 Feb). `null` for weekly payments, which repeat every 7 days from `startDate` |
+| `startDate` | date | Schedule start date (from `2000-01-01`; may be in the future). No due date falls before it. Monthly, quarterly and yearly due dates fall on `dayOfMonth` on or after it; weekly ones every 7 days from it. A confirmed weekly candidate starts at its latest payment on the usual weekday |
+| `endDate` | date or `null` | Last possible due date |
+| `merchant` | string or `null` | Up to 120 characters. Used to match transactions (see bills) |
+| `categoryId`, `accountId` | UUID or `null` | Must be visible to / owned by the user; the category's kind must equal `txnType` |
+| `isActive` | boolean | Inactive payments produce no due dates |
+| `source` | `manual` or `detected` | Read-only |
+| `nextDueDate` | date or `null` | Read-only, computed from today (IST); `null` when inactive or ended |
+
+### `GET /api/v1/recurring`
+Tracked payments ordered by name, plus **amount-change alerts**: when the most recent payment
+for an active item differs from its tracked `amount` by **at least 5% and at least ₹10**.
+
+Payments that count for an alert (last 120 days):
+- transactions **linked** to the item, and
+- an unlinked transaction only when it is the **only plausible payment in a due-date window**:
+  same type, merchant and account (when both known), dated within 5 days (2 for weekly) of a
+  due date. Windows with two or more such transactions are skipped. If another tracked item
+  shares the merchant, the amount must also be within 15% of this one.
+
+So a food order at the merchant of a subscription (Swiggy One and a Swiggy order) is never
+reported as a price rise. Utility bills (`kind: bill`) can still produce `info` alerts because
+their amounts vary.
+
+```json
+{
+  "items": [ { "id": "…", "name": "Netflix", "kind": "subscription", "txnType": "expense", "amount": "649.00",
+               "frequency": "monthly", "dayOfMonth": 20, "startDate": "2026-06-20", "endDate": null,
+               "merchant": "Netflix", "categoryId": null, "accountId": null, "isActive": true,
+               "source": "manual", "nextDueDate": "2026-12-20" } ],
+  "alerts": [
+    {
+      "severity": "warning",
+      "code": "RECURRING_AMOUNT_CHANGED",
+      "message": "Netflix: the last payment on 20 Nov 2026 was ₹799.00, ₹150.00 more than the ₹649.00 you track.",
+      "details": { "recurringPaymentId": "…", "transactionId": "…", "trackedAmount": "649.00",
+                   "latestAmount": "799.00", "change": "150.00", "changeRatio": 0.2311 }
+    }
+  ]
+}
+```
+An alert's `severity` is `warning` for an increase and `info` for a decrease. The alert
+`{severity, code, message, details}` shape is shared by later modules; branch on `code`.
+
+### `POST /api/v1/recurring`
+Track a payment manually (any frequency; quarterly and yearly are manual-only). Body: the
+object's writable fields; `name`, `kind`, `txnType`, `amount`, `frequency` and `startDate` are
+required. `dayOfMonth` defaults to `startDate`'s day (not allowed for weekly). `isActive`
+defaults to `true`.
+
+```json
+{ "name": "Netflix", "kind": "subscription", "txnType": "expense", "amount": "649.00",
+  "frequency": "monthly", "dayOfMonth": 20, "startDate": "2026-06-20", "merchant": "Netflix" }
+```
+`201 Created`: the object.
+
+**Duplicates.** A new payment is a duplicate (`409 RECURRING_ALREADY_TRACKED`) only when an
+existing tracked payment (active or not) has **all** of: the same type and normalised merchant,
+an amount within 15%, the same schedule (same frequency and a day of month within 3 days, or
+the same weekday; quarterly/yearly also the same month), and the same account (or either has
+none). Everything else is a separate payment and is allowed, for example two ₹5,000 SIPs on the
+5th and the 10th, two plans at one merchant, or the same amount from two different accounts.
+A payment without a merchant is never treated as a duplicate.
+
+### `PATCH /api/v1/recurring/{id}`
+Partial update; only sent fields change. `name`, `kind`, `txnType`, `amount`, `frequency`,
+`startDate` and `isActive` can't be `null`. Schedule rules are checked on the result; switching
+to `weekly` clears `dayOfMonth`. The duplicate rule is re-checked when the type, merchant,
+amount, schedule or account changes, and when an inactive payment is re-activated
+(`isActive: true`). `200 OK`: the object.
+
+### `DELETE /api/v1/recurring/{id}`
+`204 No Content`. Transactions linked to the payment are kept (and unlinked).
+
+### `GET /api/v1/recurring/candidates`
+Patterns detected in the last 365 days that are **not tracked yet**, calculated on request
+(nothing is saved). Highest confidence first.
+
+Detection rules (monthly and weekly only):
+- Income, expense and investment transactions **with a merchant**, grouped by type +
+  normalised merchant (lower-case, punctuation and 4+ digit runs removed). Transfers are ignored.
+- A merchant paid more than 1.25 times per active month is split into separate series by
+  **schedule first** (day of month; weekly patterns by amount group) and **amount second**.
+  Such a split series must look like a fixed charge: all amounts within ±15%, or the exact same
+  amount in ≥ 75% of consecutive payments (a price step 649 → 799 still qualifies; random
+  food orders do not).
+- **Keys:** a merchant with one candidate uses `"<type>:<merchant>"`. With several, the key
+  gets the schedule slot, which does not change when the price does
+  (`"expense:netflix:d05"`, `"expense:netflix:d20"`, weekly `"…:mon"`), plus the amount only
+  if two share a slot (`"expense:netflix:d20:199.00"`).
+- Weekly patterns in discretionary categories (food delivery, dining out, shopping,
+  entertainment, travel, personal care, groceries, gifts) are shown only when the amount is
+  fixed (all within ±2%): a regular Friday takeaway is a habit, not a bill.
+- **Monthly:** ≥ 3 payments, ≥ 75% of gaps 27–33 days, last one ≤ 50 days ago.
+  **Weekly:** ≥ 4 payments, ≥ 75% of gaps 6–8 days, last one ≤ 14 days ago.
+- `confidence` = 0.4 × regularity + 0.3 × amount stability (share within ±15% of the median)
+  + 0.3 × min(payments ÷ 6, 1) (÷ 8 for weekly). Only candidates with ≥ 0.60 are returned.
+- `amountChange`: latest payment vs the median of the previous (up to) 3;
+  `isSignificant` when ≥ 5% **and** ≥ ₹10.
+- `isSubscription`: category `subscriptions`/`entertainment`, a fixed amount, ≤ ₹2,000.
+
+```json
+{
+  "asOf": "2026-12-02",
+  "algorithmVersion": "recurring-1.1",
+  "items": [
+    {
+      "matchKey": "expense:netflix", "name": "Netflix", "merchant": "Netflix", "txnType": "expense",
+      "suggestedKind": "subscription", "frequency": "monthly", "dayOfMonth": 20, "weekday": null,
+      "typicalAmount": "649.00", "latestAmount": "799.00",
+      "amountChange": { "previousAmount": "649.00", "latestAmount": "799.00", "change": "150.00",
+                        "changeRatio": 0.2311, "isSignificant": true },
+      "occurrences": 6, "firstSeen": "2026-06-20", "lastSeen": "2026-11-20", "nextDueDate": "2026-12-20",
+      "confidence": 0.95, "isSubscription": true, "categoryId": "049970b5-de95-5840-8836-aaab2a181fb7",
+      "accountId": null
+    }
+  ]
+}
+```
+`weekday` (`"monday"` … `"sunday"`, the most common one) is set for weekly candidates,
+`dayOfMonth` for monthly ones (the median day, treating 30/31 and 1 as neighbours).
+
+### `POST /api/v1/recurring/candidates/confirm`
+```json
+{ "matchKey": "expense:netflix", "name": "Netflix Premium", "kind": "subscription" }
+```
+`name` and `kind` are optional (defaults: the merchant and `suggestedKind`). The server
+recomputes the candidates and tracks the one with this key: `source: "detected"`, `amount` =
+the latest payment; monthly payments start at `firstSeen`, weekly ones at the latest payment
+on the usual weekday. The stored key is the candidate's key when free, otherwise a free variant
+(see Duplicates). `201 Created`: the object. The candidate no longer appears in the list.
+Errors: `404 CANDIDATE_NOT_FOUND`, `409 RECURRING_ALREADY_TRACKED` (also when two confirmations
+of the same candidate arrive at the same time).
+
+*Rejecting a candidate needs a small new table (designed, awaiting approval) and is not
+available yet.*
+
+### `GET /api/v1/recurring/upcoming?days=30`
+For each active payment: the **current billing cycle's due date** (its latest due date on or
+before today, so an unpaid bill stays `overdue` until the next due date, however long ago it
+was) plus every due date up to `days` ahead (`days` 7–60, default 30). Oldest first.
+
+| `status` | Meaning |
+|---|---|
+| `paid` | A matching payment was found (see below); `paidTransactionId` is set |
+| `overdue` | Due date has passed, no matching payment |
+| `due_soon` | Due today or within 7 days |
+| `scheduled` | Due in 8 or more days |
+
+**When is a bill paid?** Only when there is strong evidence, never from the merchant alone:
+1. a transaction **linked** to that recurring payment, dated from 5 days before the due date
+   (2 for weekly) up to the day before the next due date (late payments count), or
+2. an **unlinked** transaction with the same type, the same normalised merchant, the same
+   account (when both have one) **and** an amount within 15% of the tracked amount, dated
+   within 5 days (2 for weekly) of the due date.
+
+Never after today. Each transaction pays at most one due date (linked first, then the closest
+date). A payment without a merchant can only be paid through linked transactions. An unlinked
+payment more than 5 days late is not assumed to be this bill: link it to mark the bill paid.
+
+```json
+{
+  "asOf": "2026-12-02",
+  "days": 30,
+  "items": [
+    { "id": "<rentId>:2026-12-01", "recurringPaymentId": "<rentId>", "name": "House rent", "kind": "rent",
+      "txnType": "expense", "dueDate": "2026-12-01", "amount": "28000.00", "amountIsEstimate": false,
+      "status": "paid", "paidTransactionId": "…" },
+    { "id": "<netflixId>:2026-12-20", "recurringPaymentId": "<netflixId>", "name": "Netflix", "kind": "subscription",
+      "txnType": "expense", "dueDate": "2026-12-20", "amount": "649.00", "amountIsEstimate": false,
+      "status": "scheduled", "paidTransactionId": null }
+  ],
+  "totalDue": "649.00"
+}
+```
+`amountIsEstimate` is `true` for `bill` payments (utility amounts vary). `totalDue` sums the
+**unpaid** expense and investment items in the list.
+
+### Recurring errors
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `NOT_AUTHENTICATED` | Missing, invalid or expired token |
+| 404 | `RECURRING_NOT_FOUND` | `PATCH`/`DELETE` of an unknown or another user's payment |
+| 404 | `CANDIDATE_NOT_FOUND` | `confirm` with a key that is not a current candidate |
+| 404 | `CATEGORY_NOT_FOUND` / `ACCOUNT_NOT_FOUND` | `categoryId` / `accountId` not visible to the user |
+| 409 | `RECURRING_ALREADY_TRACKED` | Duplicate (see above), including two simultaneous requests |
+| 409 | `DATA_CONFLICT` | The data changed while saving; reload and retry |
+| 422 | `VALIDATION_ERROR` | Field rules (e.g. `txnType: "transfer"`, `dayOfMonth: 32`, float amounts, unknown keys) |
+| 422 | `INVALID_SCHEDULE` | `endDate` < `startDate`, or `dayOfMonth` for weekly |
+| 422 | `CATEGORY_TYPE_MISMATCH` | Category kind differs from `txnType` |
+| 422 | `UNKNOWN_QUERY_PARAMETER` | A query parameter other than `days` on `/upcoming` |
+
+### Known limitations (M1)
+- Only transactions **with a merchant** are detected or matched; transfers (including
+  credit-card bill payments) are never detected.
+- Merchant names are compared after normalisation that keeps only Latin letters, digits and
+  `&`: names in other scripts are not detected, and spellings that normalise differently
+  ("NETFLIX.COM" vs "Netflix") don't match without a link.
+- Two identical plans at one merchant on the same day and amount are ambiguous and are not
+  detected; add them manually.
+- A detected or manual payment whose actual day differs from its tracked day by more than 3
+  days is treated as a different payment.
+- Variable bills more than 15% away from the tracked amount show as unpaid unless linked.
+- Income items (salary) appear in upcoming bills; `paid` there means received.
+- Inactive payments still count for the duplicate rule (re-activate instead of re-adding).
+- A candidate can't be rejected yet (needs the proposed `dismissals` table, migration `0004`).
+- The stored `recurring_payments.next_due_date` column is not maintained; `nextDueDate` in
+  responses is always computed.
+- Detection uses the last 365 days and today's date in India time.
+
+---
+
+## Budgets (Phase 2 M2)
+
+Monthly spending limits per **expense** category. The month's overall budget is the sum of its
+category budgets. All endpoints require `Authorization: Bearer <accessToken>` and only see the
+caller's budgets; another user's budget returns `404 BUDGET_NOT_FOUND`.
+
+**How spending is counted.** `spent` = the sum of **expense** transactions in that category and
+month (up to today for the current month). Income, investments and transfers never count, so a
+refund recorded as income does not reduce `spent` (the same rule as analytics and the
+dashboard). Each transaction belongs to one category, so nothing is counted twice.
+
+**Status** (checked in this order):
+
+| `status` | When |
+|---|---|
+| `exceeded` | `spent` > `limitAmount` |
+| `warning` | `utilization` ≥ 0.80, **or** (current month, from the 5th) `projectedSpend` > `limitAmount` |
+| `healthy` | otherwise |
+
+`projectedSpend` = `spent` ÷ share of the month elapsed (current month, from the 5th);
+`null` before the 5th and for future months; equal to `spent` for past months.
+`utilization` = `spent` ÷ `limitAmount` (a ratio; above 1 when exceeded).
+
+### Budget object
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | |
+| `categoryId`, `category`, `categoryGroup`, `isEssential` | | The expense category |
+| `month` | `"YYYY-MM"` | |
+| `limitAmount` | money | Positive |
+| `spent` | money | See above |
+| `remaining` | money | max(0, limit − spent) |
+| `overBy` | money | max(0, spent − limit) |
+| `utilization` | ratio | 4 decimals |
+| `projectedSpend` | money or `null` | See above |
+| `status` | `healthy` / `warning` / `exceeded` | |
+| `transactionCount` | integer | Expense transactions counted |
+
+### `GET /api/v1/budgets?month=YYYY-MM`
+`month` defaults to the current month (IST); allowed from `2000-01` to 12 months ahead.
+Budgets are ordered by category name.
+
+```json
+{
+  "month": "2026-12",
+  "asOf": "2026-12-10",
+  "monthPhase": "current",
+  "algorithmVersion": "budgets-1.0",
+  "items": [
+    { "id": "…", "categoryId": "a207ac7c-dfc4-57e8-9305-fa5b91341086", "category": "Food Delivery",
+      "categoryGroup": "Food", "isEssential": false, "month": "2026-12", "limitAmount": "5000.00",
+      "spent": "5420.00", "remaining": "0.00", "overBy": "420.00", "utilization": 1.084,
+      "projectedSpend": "16802.00", "status": "exceeded", "transactionCount": 1 },
+    { "id": "…", "categoryId": "fb4946a6-9612-5b42-8af1-d5b1fa0562ae", "category": "Groceries",
+      "categoryGroup": "Food", "isEssential": true, "month": "2026-12", "limitAmount": "12000.00",
+      "spent": "4100.00", "remaining": "7900.00", "overBy": "0.00", "utilization": 0.3417,
+      "projectedSpend": "12710.00", "status": "warning", "transactionCount": 1 }
+  ],
+  "summary": {
+    "budgetCount": 2, "totalLimit": "17000.00", "totalSpent": "9520.00", "totalRemaining": "7480.00",
+    "totalOverBy": "0.00", "utilization": 0.56, "status": "exceeded",
+    "counts": { "healthy": 0, "warning": 1, "exceeded": 1 }
+  },
+  "alerts": [
+    { "severity": "critical", "code": "BUDGET_EXCEEDED",
+      "message": "Food Delivery: ₹5,420.00 spent in Dec 2026, ₹420.00 over the ₹5,000.00 budget.",
+      "details": { "budgetId": "…", "categoryId": "…", "month": "2026-12", "limitAmount": "5000.00",
+                   "spent": "5420.00", "utilization": 1.084, "projectedSpend": "16802.00" } },
+    { "severity": "warning", "code": "BUDGET_PROJECTED_OVERSPEND",
+      "message": "Groceries: at this pace about ₹12,710.00 by the end of Dec 2026, over the ₹12,000.00 budget.",
+      "details": { "…": "…" } }
+  ]
+}
+```
+`summary.totalSpent` covers budgeted categories only. `summary.status` is the worst status
+(`null` with no budgets). One alert per budget, the most serious that applies:
+`BUDGET_EXCEEDED` (critical), `BUDGET_NEAR_LIMIT` (warning, ≥ 80% used), or
+`BUDGET_PROJECTED_OVERSPEND` (warning).
+
+### `POST /api/v1/budgets`
+```json
+{ "categoryId": "a207ac7c-dfc4-57e8-9305-fa5b91341086", "month": "2026-12", "limitAmount": "5000.00" }
+```
+`201 Created`: the budget object (with this month's usage). One budget per category per month:
+a second one is `409 BUDGET_ALREADY_EXISTS` (`details.budgetId`); update it instead.
+
+### `PATCH /api/v1/budgets/{id}`
+`{"limitAmount": "6000.00"}` (required). Category and month can't change: delete and create a
+new budget to move one. `200 OK`: the budget object.
+
+### `DELETE /api/v1/budgets/{id}`
+`204 No Content`.
+
+### `GET /api/v1/budgets/recommendations?month=YYYY-MM`
+Suggested limits from the **median of the previous 3 full months'** spending: × 1.05 for
+essential categories, × 0.90 for discretionary ones, rounded **up** to the next ₹100. Only
+months in which you recorded any transaction count; fewer than 2 such months gives
+`basis: "insufficient_history"` and `recommendedLimit: null`. Covers categories you spent in,
+plus categories that already have a budget this month.
+
+```json
+{
+  "month": "2026-12",
+  "basedOnMonths": ["2026-09", "2026-10", "2026-11"],
+  "items": [
+    { "categoryId": "a207ac7c-dfc4-57e8-9305-fa5b91341086", "category": "Food Delivery",
+      "isEssential": false, "monthsOfHistory": 3, "medianMonthlySpend": "4800.00",
+      "recommendedLimit": "4400.00", "basis": "discretionary_minus_10_percent", "currentLimit": null }
+  ]
+}
+```
+Ordered by median spend, largest first.
+
+### Budget errors
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `NOT_AUTHENTICATED` | Missing, invalid or expired token |
+| 404 | `BUDGET_NOT_FOUND` | Unknown or another user's budget |
+| 404 | `CATEGORY_NOT_FOUND` | `categoryId` not visible to the user |
+| 409 | `BUDGET_ALREADY_EXISTS` | That category already has a budget that month (also on a simultaneous request) |
+| 409 | `DATA_CONFLICT` | The data changed while saving; reload and retry |
+| 422 | `CATEGORY_NOT_EXPENSE` | Budgets are for expense categories only |
+| 422 | `INVALID_MONTH` | `month` not `YYYY-MM`, before 2000-01 or more than 12 months ahead |
+| 422 | `VALIDATION_ERROR` | e.g. `limitAmount` zero, negative, a float or 3 decimals; unknown keys |
+| 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter other than `month` |
+
+---
+
+## Spending insights (Phase 2 M3)
+
+Deterministic analysis of the caller's own transactions; every flag comes with a plain-language
+explanation. All four endpoints take an optional `month=YYYY-MM` (default: the current month,
+IST; not in the future) and require `Authorization: Bearer <accessToken>`.
+
+**Comparison periods.** A past month is compared with the whole previous month. The current
+month is compared **month-to-date** with the same days of the previous month (1–2 Dec vs
+1–2 Nov), so a half-finished month is never compared with a full one (`isPartialMonth: true`).
+
+### `GET /api/v1/insights/spending`
+Spending by category vs the previous period, the biggest movers, unusual expenses and a summary
+of tracked recurring payments.
+
+```json
+{
+  "month": "2026-11", "asOf": "2026-12-02", "algorithmVersion": "insights-1.0", "isPartialMonth": false,
+  "period": { "dateFrom": "2026-11-01", "dateTo": "2026-11-30" },
+  "comparedTo": { "dateFrom": "2026-10-01", "dateTo": "2026-10-31" },
+  "totalSpent": "85732.47", "previousTotalSpent": "101098.57", "change": "-15366.10", "changeRatio": -0.152,
+  "categories": [
+    { "categoryId": "…", "category": "Rent", "amount": "28000.00", "share": 0.3266, "transactionCount": 1,
+      "previousAmount": "28000.00", "change": "0.00", "changeRatio": 0.0, "isNew": false }
+  ],
+  "biggestIncreases": [],
+  "biggestDecreases": [
+    { "categoryId": "…", "category": "Shopping", "amount": "…", "share": 0.0, "transactionCount": 0,
+      "previousAmount": "…", "change": "-10843.00", "changeRatio": -0.7, "isNew": false }
+  ],
+  "unusualExpenses": [
+    { "transactionId": "…", "date": "2026-11-15", "merchant": "Swiggy", "categoryId": "…",
+      "category": "Food Delivery", "amount": "1800.00", "typicalAmount": "525.00", "timesTypical": 3.4,
+      "historyCount": 6, "score": 11.47, "rule": "robust_z",
+      "explanation": "₹1,800.00 at Swiggy on 15 Nov 2026 is 3.4x your typical Food Delivery spend of ₹525.00 (6 Food Delivery payments in the previous 180 days)." }
+  ],
+  "recurring": { "activeCount": 7, "monthlyOutflow": "79548.00", "subscriptionCount": 1, "subscriptionsMonthly": "649.00" }
+}
+```
+Totals, the Rent row and `recurring` are the November 2026 demo-data figures; the demo data has no
+unusual expenses, so that item is illustrative.
+
+- `categories`: this period's expense categories (largest first, as in analytics), then
+  categories that had spending only in the previous period (`amount` 0, `changeRatio` −1).
+  `changeRatio` is `null` when the previous amount was 0 (`isNew: true`).
+- `biggestIncreases` / `biggestDecreases`: up to 3 each, only changes of at least ₹500.
+- **Unusual expense** (expenses in the period that are not linked to a recurring payment):
+  compared with the same category over the previous 180 days (at least 5 payments).
+  Flagged when the robust z-score 0.6745 × (amount − median) ÷ MAD ≥ 3.5 **and** the amount is
+  at least ₹500 above the median **and** at least 2 × the median (`rule: "robust_z"`). When past spending is completely
+  regular (MAD = 0), flagged at ≥ 3 × the median and ≥ ₹500 above it
+  (`rule: "far_above_regular_spending"`, `score: null`). Uncategorised transactions are skipped.
+- `recurring`: active tracked recurring payments as monthly equivalents (weekly × 52/12,
+  quarterly ÷ 3, yearly ÷ 12); `monthlyOutflow` covers expense and investment payments.
+
+### `GET /api/v1/insights/leaks`
+Money leaks found in the period:
+
+| `kind` | `basis` | Rule | Counts toward `actualMonthlyTotal` |
+|---|---|---|---|
+| `subscription` | `actual_cost_change` | A recurring payment's latest charge (in the period) rose by ≥ 5% **and** ≥ ₹10 (M1 rules, tracked or detected); `amount` = the increase per month | Yes |
+| `fees` | `actual_cost` | Expenses in the `bank_charges` (Fees & Charges) category | Yes |
+| `duplicate` | `possible_duplicate_charge` | See below; `amount` = the possible extra charge | **No** |
+
+**Possible duplicate charge**: flagged only when **all** hold: both are expenses on the same
+date, same account (or both none), same normalised merchant, exactly the same amount of at
+least ₹200, same payment mode, neither is linked to a recurring payment, and if both have a
+reference number they are identical. Not flagged if you paid that merchant that amount on 3 or
+more separate days in the last 60 days (a habit, e.g. a commute fare). The wording always says
+"possible"; it is never added to `actualMonthlyTotal`.
+
+```json
+{
+  "month": "2026-11", "asOf": "2026-12-02", "algorithmVersion": "insights-1.0",
+  "period": { "dateFrom": "2026-11-01", "dateTo": "2026-11-30" },
+  "items": [
+    { "id": "price_rise:<recurringPaymentId>:2026-11-20", "kind": "subscription", "basis": "actual_cost_change",
+      "title": "Netflix price went up",
+      "description": "₹649.00 → ₹799.00 since 20 Nov 2026: about ₹150.00 more a month.",
+      "amount": "150.00", "countsTowardTotal": true, "transactionIds": ["…"] },
+    { "id": "fees:2026-11", "kind": "fees", "basis": "actual_cost", "title": "Bank fees and charges",
+      "description": "₹590.00 in 1 bank charge (Fees & Charges category) between 1 Nov 2026 and 30 Nov 2026.",
+      "amount": "590.00", "countsTowardTotal": true, "transactionIds": ["…"] },
+    { "id": "duplicate:<transactionId>", "kind": "duplicate", "basis": "possible_duplicate_charge",
+      "title": "Possible duplicate charge",
+      "description": "2 identical ₹1,249.00 payments to Amazon on 14 Nov 2026 (same account and payment mode). Check your bank statement; it may be a genuine repeat purchase.",
+      "amount": "1249.00", "countsTowardTotal": false, "transactionIds": ["…", "…"] }
+  ],
+  "actualMonthlyTotal": "740.00",
+  "possibleDuplicateTotal": "1249.00",
+  "counts": { "subscription": 1, "fees": 1, "duplicate": 1 }
+}
+```
+Order: price rises, fees, then possible duplicates (largest first within each).
+
+### `GET /api/v1/insights/alerts`
+All alerts for the month, most serious first (critical, warning, info), in the shared alert
+shape:
+
+| `code` | Severity | Source |
+|---|---|---|
+| `BUDGET_EXCEEDED` | critical | Budgets (M2) |
+| `BUDGET_NEAR_LIMIT`, `BUDGET_PROJECTED_OVERSPEND` | warning | Budgets (M2) |
+| `RECURRING_PRICE_RISE` | warning | Leaks |
+| `POSSIBLE_DUPLICATE_CHARGE` | warning | Leaks |
+| `BANK_FEES` | info | Leaks |
+| `UNUSUAL_EXPENSE` | info | Unusual expenses |
+
+```json
+{ "month": "2026-11", "asOf": "2026-12-02",
+  "items": [ { "severity": "critical", "code": "BUDGET_EXCEEDED", "message": "…", "details": { "…": "…" } } ],
+  "counts": { "critical": 1, "warning": 2, "info": 2 } }
+```
+Leak alerts carry `details.leakId`, `amount`, `basis` and `transactionIds`; unusual-expense
+alerts carry `transactionId`, `amount`, `typicalAmount` and `timesTypical`.
+
+### `GET /api/v1/insights/summary`
+One dashboard-ready snapshot of the month:
+
+```json
+{
+  "month": "2026-11", "asOf": "2026-12-02", "isPartialMonth": false,
+  "spending": { "totalSpent": "6287.00", "previousTotalSpent": "4400.00", "changeRatio": 0.4289, "topCategory": "Shopping" },
+  "budgets": { "budgetCount": 1, "totalLimit": "2000.00", "totalSpent": "2498.00", "totalRemaining": "0.00",
+               "totalOverBy": "498.00", "utilization": 1.249, "status": "exceeded",
+               "counts": { "healthy": 0, "warning": 0, "exceeded": 1 } },
+  "leaks": { "count": 3, "actualMonthlyTotal": "740.00", "possibleDuplicateTotal": "1249.00" },
+  "unusualExpenseCount": 1,
+  "alertCounts": { "critical": 1, "warning": 2, "info": 2 }
+}
+```
+
+### Insight errors
+`401 NOT_AUTHENTICATED`; `422 INVALID_MONTH` (not `YYYY-MM`, before 2000-01 or in the future);
+`422 UNKNOWN_QUERY_PARAMETER` (anything other than `month`); `503` when the database is
+unavailable.
+
+### Known limitations (M2, M3)
+- Budgets are per category; there is no separate "whole month" budget (the month's total is
+  the sum of category budgets). A budget's category and month can't be changed.
+- Spending counts expenses only; refunds recorded as income do not reduce a budget's `spent`.
+- Recommendations apply −10% to discretionary categories even when the spending is a fixed
+  subscription; they are suggestions only.
+- Fees are found by category only (`bank_charges`); fees recorded in other categories are not.
+- Duplicate detection is deliberately strict and misses duplicates on different dates,
+  accounts or amounts. Leaks and unusual expenses can't be dismissed yet (needs the proposed
+  `dismissals` table, migration `0004`).
+- Unusual-expense detection needs at least 5 payments in the category in the previous 180 days.
+
+## Forecasting (Phase 2 M4)
+
+Estimates for the coming months and a daily cash projection, from the caller's own
+transactions, tracked recurring payments (M1) and account balances (M0). Both endpoints
+require `Authorization: Bearer <accessToken>`. Every forecast figure is an **estimate**;
+`disclaimer` says so. All arithmetic is `Decimal`.
+
+**Method (per forecast month).**
+- **Recurring flows:** each active tracked recurring payment adds its amount on every due date
+  in the month (income, expense or investment).
+- **Variable flows:** the median monthly total of **non-recurring** transactions over the
+  history months (the last 3 full months in which you recorded anything). A transaction counts
+  as recurring when it is linked to a tracked payment or matches one strictly (same type,
+  merchant and account, amount within 15%), so nothing is counted twice. Transfers are
+  excluded.
+- `income` = recurring + variable income; `expenses` and `investments` likewise;
+  `netSurplus` = income − expenses (before investments, as on the dashboard);
+  `cashAfterInvestments` = netSurplus − investments.
+- **Starting cash** (`balance`): each liquid account (savings, current, wallet, cash) with an
+  entered balance catches up on the transactions recorded **on that account** after its own
+  `balanceAsOf` (income adds; expenses, investments and transfers subtract). Credit cards and
+  loans are excluded; accounts without a balance are listed, never guessed; transactions with
+  no account since the oldest balance date are counted in `unassignedTransactionCount`;
+  balances entered more than 30 days ago are `isStale`.
+- `projectedClosingBalance`: the daily projection (below) at each month's end; `null` when no
+  liquid account has a balance.
+
+**Confidence** describes how much data the forecast had, not how accurate it is. Three checks
+(each returned with a message): at least 3 history months; tracked recurring payments covered
+at least 40% of last month's expenses; income is regular (tracked recurring income, or monthly
+income varying by 10% or less). `high` = 3 met, `medium` = 2, `low` = 0–1.
+
+**Accuracy** is measured separately by **backtesting**: each of the last (up to) 3 full months
+is forecast using only earlier data, and compared with actual expenses. `expensesWape` =
+Σ|forecast − actual| ÷ Σ actual. A month with ₹0 actual expenses has
+`percentageError: null`; if all actuals are 0, `expensesWape` is `null` with
+`reason: "no_actual_expenses"`; with fewer than 2 evaluable months (each needs 2 earlier months
+with activity) `accuracy` is `null` and `accuracyUnavailableReason: "insufficient_history"`.
+The backtest uses today's tracked recurring payments, so it may slightly overstate accuracy.
+
+### `GET /api/v1/forecast?months=3`
+`months` 1–3 (default 3): the calendar months **after** the current month.
+
+```json
+{
+  "asOf": "2026-12-02", "algorithmVersion": "forecast-1.0", "horizonMonths": 3,
+  "historyMonths": ["2026-09", "2026-10", "2026-11"],
+  "forecasts": [
+    { "month": "2027-01", "income": "120000.00", "expenses": "96028.15", "investments": "15000.00",
+      "netSurplus": "23971.85", "cashAfterInvestments": "8971.85",
+      "recurring": { "income": "120000.00", "expenses": "64548.00", "investments": "15000.00" },
+      "variable": { "income": "0.00", "expenses": "31480.15", "investments": "0.00" },
+      "projectedClosingBalance": null }
+  ],
+  "confidence": { "level": "high", "checks": [
+    { "code": "history_months", "met": true, "message": "3 of the last 3 full months have transactions (needs 3)." },
+    { "code": "recurring_coverage", "met": true, "message": "Recurring payments covered 74% of last month's expenses (needs 40%)." },
+    { "code": "regular_income", "met": true, "message": "Income is tracked as a recurring payment." } ] },
+  "accuracy": { "method": "backtest", "monthsEvaluated": 3, "expensesWape": 0.0961, "reason": null,
+    "perMonth": [ { "month": "2026-09", "actual": "96052.15", "forecast": "90129.95", "absoluteError": "5922.20", "percentageError": 0.0617 } ] },
+  "accuracyUnavailableReason": null,
+  "balance": { "startingBalance": null, "accounts": [], "accountsWithoutBalance": ["Salary Account"],
+               "unassignedTransactionCount": 0, "staleCount": 0 },
+  "alerts": [],
+  "disclaimer": "Estimates based on your recorded transactions and tracked recurring payments; not financial advice."
+}
+```
+(Figures from the demo data as of 2 Dec 2026; the demo accounts have no balances.) `alerts`
+holds low-balance warnings within the horizon (see below).
+
+### `GET /api/v1/forecast/cashflow?days=30`
+Daily projected cash from **tomorrow** for `days` days (7–60, default 30): recurring payments
+on their due dates plus the variable baseline spread evenly over each month (rounded to paise
+per day). Needs at least one liquid account with a balance, otherwise
+`422 BALANCE_REQUIRED` (`details.accountsWithoutBalance`).
+
+```json
+{
+  "asOf": "2026-12-02", "algorithmVersion": "forecast-1.0", "days": 30,
+  "startingBalance": "84250.00", "endingBalance": "94237.30",
+  "lowBalanceThreshold": "23573.60", "thresholdSource": "default",
+  "minimumBalance": "-24747.21", "minimumBalanceDate": "2026-12-31", "firstLowBalanceDate": "2026-12-05",
+  "balance": { "startingBalance": "84250.00", "accounts": [
+      { "accountId": "…", "name": "Salary Account", "enteredBalance": "84250.00", "balanceAsOf": "2026-11-30",
+        "balanceToday": "84250.00", "isStale": false } ],
+    "accountsWithoutBalance": [], "unassignedTransactionCount": 3, "staleCount": 0 },
+  "daily": [ { "date": "2026-12-03", "inflow": "0.00", "outflow": "1015.49", "balance": "83234.51" } ],
+  "alerts": [
+    { "severity": "critical", "code": "NEGATIVE_BALANCE_PROJECTED", "message": "Your cash may run out: projected -₹24,747.21 on 31 Dec 2026.", "details": { "date": "2026-12-31", "projectedBalance": "-24747.21" } },
+    { "severity": "warning", "code": "LOW_BALANCE_PROJECTED", "message": "…", "details": { "date": "2026-12-05", "projectedBalance": "20703.53", "threshold": "23573.60" } }
+  ],
+  "disclaimer": "…"
+}
+```
+(Demo data with a ₹84,250 balance entered on 30 Nov; the demo's salary for 1 Dec has no account, so it
+is counted in `unassignedTransactionCount` and not added.)
+
+**Low-balance threshold:** the profile's `lowBalanceThreshold` (`thresholdSource: "profile"`),
+otherwise max(₹5,000, 25% of average monthly expenses over the history months)
+(`"default"`). Alerts: `NEGATIVE_BALANCE_PROJECTED` (critical) when the projection goes below
+₹0; `LOW_BALANCE_PROJECTED` (warning) on the first day below the threshold.
+
+### Forecast errors
+`401 NOT_AUTHENTICATED`; `422 VALIDATION_ERROR` (`months` outside 1–3, `days` outside 7–60);
+`422 BALANCE_REQUIRED` (cash flow only); `422 UNKNOWN_QUERY_PARAMETER`; `503`.
+
+---
+
+## Financial health score (Phase 2 M5)
+
+### `GET /api/v1/health-score`
+A 0–100 score from six explained factors. Educational, not financial advice; it only uses
+what you have recorded and never invents missing data.
+
+| Factor (`id`) | Weight | Value | Score (0–100) |
+|---|---|---|---|
+| `savings_rate` | 25 | (income − expenses) ÷ income over the last 3 months with activity (investments count as savings) | value ÷ 30%, capped |
+| `emergency_fund` | 20 | cash (M4 starting balance, or active emergency-fund goals if no balances) ÷ average monthly **essential** spending, in months | months ÷ target months (profile `emergencyFundTargetMonths`, default 6), capped |
+| `emi_burden` | 20 | average monthly EMI (`loan_emi` category) ÷ average monthly income | 100 at ≤ 20%, 0 at ≥ 50%, linear between |
+| `budget_adherence` | 15 | share of last month's budgets kept (spent ≤ limit) | value × 100 |
+| `spending_stability` | 10 | coefficient of variation of monthly expenses over the last 3–6 months with activity | 100 at ≤ 10%, 0 at ≥ 40% |
+| `investment_consistency` | 10 | months with any investment ÷ months with activity (3–6) | value × 100 |
+
+**Combining:** score = Σ(weight × factor score) ÷ Σ(weights of the factors available),
+rounded half-up. A factor that can't be measured is **missing** (with `missingReason` and a
+recommendation saying what to add) and the remaining weights are re-balanced. With fewer than
+3 factors, `score` and `band` are `null`. Bands: 80+ `strong`, 60–79 `steady`, 40–59
+`fragile`, below 40 `critical`. `contribution` = the points a factor adds to the score.
+
+**`changeFromLastMonth`:** today's score minus last month-end's score, both recalculated
+**without** the emergency-fund factor (past balances aren't known), so like is compared with
+like. `null` when either has fewer than 3 factors or there is no score.
+
+**Recommendations:** each factor scoring below 70 (or missing) has one; `recommendations`
+lists the three most important (lowest score first).
+
+```json
+{
+  "asOf": "2026-12-02", "formulaVersion": "health-1.0", "score": 75, "band": "steady",
+  "changeFromLastMonth": 1, "factorsAvailable": 5, "missingFactors": ["budget_adherence"],
+  "explanation": "75/100 (steady) from 5 of 6 factors, weighted and re-balanced over the factors available. Strongest: Spending stability (100). Weakest: Emergency fund (52).",
+  "recommendations": [
+    "Set monthly budgets for your main spending categories.",
+    "Build cash to cover 6 months of essential spending (about ₹4,63,281.24); you have about 3.1 months."
+  ],
+  "factors": [
+    { "id": "savings_rate", "label": "Savings rate", "weight": 25, "available": true, "score": 71,
+      "contribution": 20.9, "value": 0.2142, "valueUnit": "ratio", "target": "30% of income or more",
+      "note": "You kept 21.4% of your income over the last 3 months after expenses (investments count as savings).",
+      "recommendation": null, "missingReason": null },
+    { "id": "budget_adherence", "label": "Budget discipline", "weight": 15, "available": false, "score": null,
+      "contribution": null, "value": null, "valueUnit": "ratio", "target": "every budget kept",
+      "note": "No budgets were set for Nov 2026.", "recommendation": "Set monthly budgets for your main spending categories.",
+      "missingReason": "no_budgets" }
+  ],
+  "disclaimer": "An educational summary of your recorded finances, not financial advice. It only knows what you have entered."
+}
+```
+(Abridged; figures from the demo data with its emergency-fund goal of ₹2,40,000.) The
+`emi_burden` note always says that outstanding loan balances are not known, so total debt is
+not judged.
+
+Errors: `401 NOT_AUTHENTICATED`, `422 UNKNOWN_QUERY_PARAMETER` (it takes no parameters), `503`.
+
+### Known limitations (M4, M5)
+- Forecasts assume the recent pattern continues: one-off income or large purchases in the
+  history months move the median only if they repeat.
+- The projection may count a recurring payment due later this month that was already paid
+  early; it doesn't know about transfers between your own accounts in the future.
+- Cash forecasts need entered account balances; the demo accounts have none.
+- The health score has no history endpoint yet; `changeFromLastMonth` excludes the
+  emergency-fund factor.
+- EMI burden uses EMI payments only (no loan balances).
+
+---
+
 ## Demo data (development only)
 
 ### `POST /api/v1/dev/demo-data`
@@ -939,15 +1632,19 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 | Phase | Endpoints |
 |---|---|
-| later in 1.x | Custom categories, goals and budgets CRUD, recurring payments CRUD (which turns on dashboard `upcomingBills`), `POST /transactions/import` (CSV) |
-| 2 | `GET /health-score`, `GET /health-score/history`, `GET /leaks`, `PATCH /leaks/{id}`, `GET /calendar?month=YYYY-MM` + events CRUD |
-| 3 | `GET /forecast?months=6`, `GET /stress-test/scenarios`, `POST /stress-test`, `POST /simulations/what-if`, `GET /simulations/{id}` |
+| later in 1.x | Custom categories, goals CRUD, `POST /transactions/import` (CSV) |
+| 2 (M1) | Rejecting a recurring candidate (awaiting a migration). The dashboard's `upcomingBills` is switched on in M6 (dashboard v0.4). |
+| 2 | `GET /health-score/history`, dismissing leaks, dashboard v0.4 (M6) |
+| 3 | Forecasts beyond 3 months, `GET /stress-test/scenarios`, `POST /stress-test`, `POST /simulations/what-if`, `GET /simulations/{id}` |
 | 4 | `POST /copilot/chat`, `GET /copilot/conversations` |
 
 ## Changelog
 
 | Date | Change |
 |---|---|
+| 2026-12-02 | **Phase 2 M4 + M5 (forecasting, health score), additive:** `GET /api/v1/forecast`, `GET /api/v1/forecast/cashflow`, `GET /api/v1/health-score`; error code `BALANCE_REQUIRED`. No database change. |
+| 2026-12-02 | **Phase 2 M2 + M3 (budgets, spending insights), additive:** `GET`/`POST /api/v1/budgets`, `PATCH`/`DELETE /api/v1/budgets/{id}`, `GET /api/v1/budgets/recommendations`, `GET /api/v1/insights/spending`, `/insights/leaks`, `/insights/alerts`, `/insights/summary`; error codes `BUDGET_NOT_FOUND`, `BUDGET_ALREADY_EXISTS`, `CATEGORY_NOT_EXPENSE`; `INVALID_MONTH` also used for `month`. No database change. |
+| 2026-12-02 | **Phase 2 M1 (recurring payments), additive:** `GET`/`POST /api/v1/recurring`, `PATCH`/`DELETE /api/v1/recurring/{id}`, `GET /api/v1/recurring/candidates`, `POST /api/v1/recurring/candidates/confirm`, `GET /api/v1/recurring/upcoming`; shared alert shape; error codes `RECURRING_NOT_FOUND`, `CANDIDATE_NOT_FOUND`, `RECURRING_ALREADY_TRACKED`, `INVALID_SCHEDULE`, `DATA_CONFLICT`. No database change. |
 | 2026-12-02 | **Phase 2 M0 (contract v0.2), additive:** `GET`/`PUT /api/v1/profile`; `POST /api/v1/accounts` and `PATCH /api/v1/accounts/{id}`; `currentBalance` and `balanceAsOf` appended to the account object (also in `GET /accounts`); new error code `NEGATIVE_BALANCE_NOT_ALLOWED`; new system category `bank_charges` (33 in total). No existing field changed. Requires database migration `0003`. |
 | 2026-12-02 | **Dashboard overview (contract v0.3):** `GET /api/v1/dashboard/overview` implemented, with `thisMonth.investments`, `netSurplusThisMonth` (before investments), `changeVsLastMonth`, and `availability` flags; health score, upcoming bills and leaks are not available yet. Category `share` wording changed: shares sum to **approximately** 1 (rounding), no longer documented as exactly 1. |
 | 2026-12-02 | **Wire format v1.1 (breaking):** every JSON key and query parameter is now camelCase; `savingsRate` and category `share` (renamed from `share_percent`) are numeric ratios 0–1 instead of percent strings; unknown query parameters return `422 UNKNOWN_QUERY_PARAMETER`; `algorithmVersion` is `1.1`. Money is unchanged (2-place decimal strings). |

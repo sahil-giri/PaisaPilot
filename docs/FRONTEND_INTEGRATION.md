@@ -8,6 +8,94 @@ This compares the frontend (merged into `backend/core` from `origin/main` `e7c94
 backend. **The backend team has not changed any `frontend/` files.** Everything under "Needed on
 the frontend" is for Sahil to make.
 
+> **Decision (2026-12-02):** the frontend adapts to the backend contract. No compatibility
+> endpoints or aliases will be added. `API_CONTRACT.md` and this file are the source of truth.
+
+## Required changes for `frontend/latest` (audit of `8768a54`, 2026-12-02)
+
+Checked against `origin/frontend/latest` @ `8768a54`. All paths are under
+`NEXT_PUBLIC_API_BASE_URL` = `http://localhost:8000/api/v1` (local backend).
+
+**1. Authentication (blocks everything else).** No service sends a token today, so every call
+except login returns `401 NOT_AUTHENTICATED`.
+- Login: `POST /auth/login` with `{"email", "password"}` → `{"accessToken", "tokenType": "bearer", "expiresIn": 3600}`.
+  New users: `POST /auth/register` with `{"email", "password", "fullName"}` (201), then log in.
+- Send `Authorization: Bearer <accessToken>` on every other request (store it server-side in an
+  httpOnly cookie; on `401` clear it and go to `/login`). No refresh token.
+
+**2. `lib/api/client.ts`.**
+- Errors are `{"error": {"code", "message", "details"}}` (not `{detail}`); expose `error.code`.
+- `DELETE` returns `204` with no body: don't call `response.json()` for 204.
+- Send `Content-Type: application/json` with `JSON.stringify` bodies on POST/PATCH/PUT.
+- Unknown query parameters are rejected with `422 UNKNOWN_QUERY_PARAMETER`; only send the
+  parameters listed below.
+
+**3. Money.** Every amount is a decimal string (`"85732.47"`), never a number: change
+`Rupees = number` to `string`; use `Number()` only for display and chart heights; never add or
+subtract money in the browser.
+
+**4. `services/transactions.ts` → `GET /transactions`.**
+| Frontend sends now | Must send |
+|---|---|
+| `q` | `search` |
+| `type` (`income`/`expense`) | `txnType` (`income`, `expense`, `investment`, `transfer`) |
+| `categoryId`, `dateFrom`, `dateTo`, `page`, `pageSize` | unchanged (`pageSize` ≤ 100); `categoryId` may repeat; `accountId` also accepted |
+
+Response `{items, page, pageSize, totalItems, totalPages}`; each item:
+`{id, txnType, amount, txnDate, description, merchant, category: {id, slug, name, kind, group} | null, accountId, paymentMode, reference, notes, source, recurringPaymentId, createdAt, updatedAt}`.
+Map `date` ← `txnDate`, `type` ← `txnType`, `categoryId` ← `category?.id`,
+`paymentMethod` ← `paymentMode` (`upi`, `debit_card`, `credit_card`, `net_banking`,
+`bank_transfer`, `cash`, `auto_debit`, `cheque`, `other`; there is no `card`).
+There is **no `summary`** in the list: for income/expense totals call
+`GET /analytics/summary?dateFrom=…&dateTo=…` with the same dates (`totalIncome`, `totalExpenses`).
+Create/edit/delete: `POST /transactions` (201), `PATCH /transactions/{id}` (200),
+`DELETE /transactions/{id}` (204); body fields in API_CONTRACT.md → Transactions.
+
+**5. `services/categories.ts` → `GET /categories`** (optional `?kind=income|expense|investment|transfer`).
+Response is `{"items": [...]}`, not a bare array; each item
+`{id, slug, name, kind, group, isEssential, isSystem}`. Map `label` ← `name`, `type` ← `kind`.
+
+**6. `services/analytics.ts`.**
+| Frontend calls now | Use instead |
+|---|---|
+| `GET /analytics/summary?months=6` | `GET /analytics/summary?dateFrom=YYYY-MM-DD&dateTo=YYYY-MM-DD` (default: this month; max 731 days; optional `merchantLimit` 1–20) |
+| `GET /analytics/monthly-trends?months=6` (does not exist → 404) | `GET /analytics/trends?months=6` (1–24; optional `endMonth=YYYY-MM`) |
+| `GET /analytics/categories?months=6` | `GET /analytics/categories?dateFrom=…&dateTo=…&txnType=expense` |
+
+Responses:
+- summary: `{period: {dateFrom, dateTo}, currency, totalIncome, totalExpenses, totalInvestments, totalTransfers, netSavings, netCashFlow, savingsRate, transactionCount, topMerchants: [{merchant, totalSpent, transactionCount}], algorithmVersion}`.
+- trends: `{currency, months: [{month, income, expenses, investments, netSavings, netCashFlow, savingsRate}], algorithmVersion}` (an object, not a bare array).
+- categories: `{period, currency, txnType, total, items: [{categoryId, slug, name, group, total, transactionCount, share}], algorithmVersion}`.
+
+Fields the frontend computes itself from these (not served by the backend): `averageMonthlyIncome`
+/`averageMonthlyExpenses` (from `trends.months`), `highestSpendingMonth`, `bestSavingsMonth`,
+`monthsAnalysed`, and a per-category month-by-month breakdown (call `/analytics/categories`
+once per month, or show the period totals).
+
+**7. `services/leaks.ts`.** `GET /leaks` does not exist. Use `GET /insights/leaks?month=YYYY-MM`
+(see "Budgets and spending insights" below): `{month, asOf, algorithmVersion, period, items: [{id, kind, basis, title, description, amount, countsTowardTotal, transactionIds}], actualMonthlyTotal, possibleDuplicateTotal, counts}`.
+Map `estimatedMonthlyLoss` ← `amount`; annual loss = `amount` × 12 only where
+`countsTowardTotal` is true; there is no `severity`, `suggestion` or `evidence` (use
+`description` and `transactionIds`). Show possible duplicates separately; never add them to the loss total.
+
+**8. `services/dashboard.ts` → `GET /dashboard/overview`.** Update the type to contract v0.3
+(section below): money strings, `healthScore: … | null`, `availability`, `currency`,
+`thisMonth.investments`, `netSurplusThisMonth`, `upcomingBillsTotal`, `leaksMonthlyTotal`,
+`algorithmVersion`, nullable `changeVsLastMonth`.
+
+**9. New screens available** (not used yet): profile and accounts (M0), recurring payments
+(M1), budgets and insights (M2/M3), forecast and health score (M4/M5): types and endpoints in
+the sections below.
+
+**10. Config.** `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api/v1`,
+`NEXT_PUBLIC_USE_MOCKS=false`. The backend allows browser calls only from origins in its
+`CORS_ORIGINS`; Madhav adds `http://localhost:3001` there (calls made from the Next server are
+not affected by CORS).
+
+> M1–M5 endpoints exist on `backend/core` in Madhav's working tree and will be pushed after
+> approval; until then they are not on GitHub. The local backend also needs a database at
+> migration `0003` (Madhav is arranging this).
+
 ## Already compatible
 
 | Frontend | Backend |
@@ -282,6 +370,216 @@ only if the frontend runs in IST; otherwise compute today's date for `Asia/Kolka
 expense, group "Other", id `2053047c-b3bf-55b7-98c0-cd7c6babcba2`). Add an icon for it if
 categories are mapped to icons by slug.
 
+## Recurring payments (Phase 2 M1)
+
+Rules, examples and errors: [API_CONTRACT.md → Recurring payments](API_CONTRACT.md#recurring-payments-phase-2-m1).
+The dashboard's `upcomingBills` stays empty until dashboard v0.4 (M6); a recurring page can
+use these endpoints directly.
+
+```ts
+type RecurringKind = "salary" | "rent" | "emi" | "sip" | "bill" | "subscription" | "insurance" | "other";
+type Frequency = "weekly" | "monthly" | "quarterly" | "yearly";
+
+interface RecurringPayment {
+  id: string; name: string; kind: RecurringKind;
+  txnType: "expense" | "income" | "investment";
+  amount: Money; frequency: Frequency;
+  dayOfMonth: number | null; startDate: IsoDate; endDate: IsoDate | null;
+  merchant: string | null; categoryId: string | null; accountId: string | null;
+  isActive: boolean; source: "manual" | "detected";
+  nextDueDate: IsoDate | null;
+}
+
+interface Alert { severity: "info" | "warning" | "critical"; code: string; message: string;
+                  details: Record<string, unknown> | null; }
+
+interface RecurringCandidate {
+  matchKey: string; name: string; merchant: string; txnType: RecurringPayment["txnType"];
+  suggestedKind: RecurringKind; frequency: "monthly" | "weekly";
+  dayOfMonth: number | null; weekday: string | null;
+  typicalAmount: Money; latestAmount: Money;
+  amountChange: { previousAmount: Money; latestAmount: Money; change: Money;
+                  changeRatio: number | null; isSignificant: boolean } | null;
+  occurrences: number; firstSeen: IsoDate; lastSeen: IsoDate; nextDueDate: IsoDate | null;
+  confidence: number; isSubscription: boolean;
+  categoryId: string | null; accountId: string | null;
+}
+
+interface Bill {
+  id: string; recurringPaymentId: string; name: string; kind: RecurringKind;
+  txnType: RecurringPayment["txnType"]; dueDate: IsoDate; amount: Money;
+  amountIsEstimate: boolean; status: "paid" | "overdue" | "due_soon" | "scheduled";
+  paidTransactionId: string | null;
+}
+```
+
+Suggested screens:
+1. **Detected for you:** `GET /recurring/candidates`. Show name, amount, frequency,
+   confidence (e.g. "95% sure") and an "Amount changed" badge when
+   `amountChange.isSignificant`. "Track" calls `POST /recurring/candidates/confirm` with
+   `{matchKey}` (optionally a new `name`/`kind`). A "Not recurring" (reject) button isn't
+   available yet.
+2. **Tracked payments:** `GET /recurring`; show `alerts[].message` above the list. Add/edit
+   with `POST`/`PATCH`, delete with `DELETE` (204, no body).
+3. **Upcoming bills:** `GET /recurring/upcoming?days=30`; group by `status`, show `totalDue`.
+   Mark `amountIsEstimate` amounts as "≈".
+4. Handle `409 RECURRING_ALREADY_TRACKED` with "Already tracked" (link to
+   `details.recurringPaymentId`) and `422 INVALID_SCHEDULE` as a form error.
+5. `409 DATA_CONFLICT`: reload the form data and let the user retry.
+6. Upcoming bills always include each payment's current due date, so an old unpaid bill stays
+   visible as `overdue`. Suggest "Link a transaction" when a payment was made late.
+
+## Forecast and health score (Phase 2 M4 + M5)
+
+Rules and examples: [API_CONTRACT.md → Forecasting](API_CONTRACT.md#forecasting-phase-2-m4) and
+[→ Financial health score](API_CONTRACT.md#financial-health-score-phase-2-m5).
+
+```ts
+interface Flows { income: Money; expenses: Money; investments: Money }
+interface MonthForecast {
+  month: YearMonth; income: Money; expenses: Money; investments: Money;
+  netSurplus: Money; cashAfterInvestments: Money; recurring: Flows; variable: Flows;
+  projectedClosingBalance: Money | null;
+}
+interface BalanceInfo {
+  startingBalance: Money | null;
+  accounts: { accountId: string; name: string; enteredBalance: Money; balanceAsOf: IsoDate;
+              balanceToday: Money; isStale: boolean }[];
+  accountsWithoutBalance: string[]; unassignedTransactionCount: number; staleCount: number;
+}
+interface ForecastResponse {
+  asOf: IsoDate; algorithmVersion: string; horizonMonths: number; historyMonths: YearMonth[];
+  forecasts: MonthForecast[];
+  confidence: { level: "high" | "medium" | "low";
+                checks: { code: "history_months" | "recurring_coverage" | "regular_income"; met: boolean; message: string }[] };
+  accuracy: { method: "backtest"; monthsEvaluated: number; expensesWape: number | null;
+              reason: "no_actual_expenses" | null;
+              perMonth: { month: YearMonth; actual: Money; forecast: Money; absoluteError: Money; percentageError: number | null }[] } | null;
+  accuracyUnavailableReason: "insufficient_history" | null;
+  balance: BalanceInfo; alerts: Alert[]; disclaimer: string;
+}
+interface CashflowResponse {
+  asOf: IsoDate; algorithmVersion: string; days: number; startingBalance: Money; endingBalance: Money;
+  lowBalanceThreshold: Money; thresholdSource: "profile" | "default";
+  minimumBalance: Money; minimumBalanceDate: IsoDate; firstLowBalanceDate: IsoDate | null;
+  balance: BalanceInfo; daily: { date: IsoDate; inflow: Money; outflow: Money; balance: Money }[];
+  alerts: Alert[]; disclaimer: string;
+}
+type HealthFactorId = "savings_rate" | "emergency_fund" | "emi_burden" | "budget_adherence"
+  | "spending_stability" | "investment_consistency";
+interface HealthFactor {
+  id: HealthFactorId; label: string; weight: number; available: boolean; score: number | null;
+  contribution: number | null; value: number | null; valueUnit: "ratio" | "months"; target: string;
+  note: string; recommendation: string | null; missingReason: string | null;
+}
+interface HealthScoreResponse {
+  asOf: IsoDate; formulaVersion: string; score: number | null;
+  band: "strong" | "steady" | "fragile" | "critical" | null; changeFromLastMonth: number | null;
+  factorsAvailable: number; missingFactors: HealthFactorId[]; explanation: string;
+  recommendations: string[]; factors: HealthFactor[]; disclaimer: string;
+}
+```
+
+Suggested screens:
+1. **Forecast:** a 3-month table/chart from `forecasts`, labelled "estimate"; show the
+   confidence badge with its `checks` messages, and `accuracy.expensesWape` as "past forecasts
+   were off by about X%" (or "not enough history yet" when `accuracy` is null). Show
+   `disclaimer`.
+2. **Cash flow:** line chart of `daily[].balance` with a horizontal line at
+   `lowBalanceThreshold`; highlight `firstLowBalanceDate`. On `422 BALANCE_REQUIRED`, prompt
+   "Add your current balance" (link to the accounts page, `PATCH /accounts/{id}`). Show
+   `balance.accounts[].isStale` as "balance is old".
+3. **Health score:** dial with `score`/`band` (or "Add more data" when `score` is null, using
+   each factor's `recommendation`); list factors with `note`, `contribution` and `target`;
+   `changeFromLastMonth` as ▲/▼ (hide when null). `value` is a ratio except
+   `emergency_fund` (`valueUnit: "months"`). Always show `disclaimer`.
+
+## Budgets and spending insights (Phase 2 M2 + M3)
+
+Rules, examples and errors: [API_CONTRACT.md → Budgets](API_CONTRACT.md#budgets-phase-2-m2) and
+[→ Spending insights](API_CONTRACT.md#spending-insights-phase-2-m3). All endpoints take an
+optional `?month=YYYY-MM` (default: current month).
+
+```ts
+type BudgetStatus = "healthy" | "warning" | "exceeded";
+
+interface Budget {
+  id: string; categoryId: string; category: string; categoryGroup: string; isEssential: boolean;
+  month: YearMonth; limitAmount: Money; spent: Money; remaining: Money; overBy: Money;
+  utilization: number; projectedSpend: Money | null; status: BudgetStatus; transactionCount: number;
+}
+interface BudgetSummary {
+  budgetCount: number; totalLimit: Money; totalSpent: Money; totalRemaining: Money; totalOverBy: Money;
+  utilization: number | null; status: BudgetStatus | null;
+  counts: { healthy: number; warning: number; exceeded: number };
+}
+interface BudgetList {
+  month: YearMonth; asOf: IsoDate; monthPhase: "past" | "current" | "future"; algorithmVersion: string;
+  items: Budget[]; summary: BudgetSummary; alerts: Alert[];
+}
+interface BudgetRecommendation {
+  categoryId: string; category: string; isEssential: boolean; monthsOfHistory: number;
+  medianMonthlySpend: Money | null; recommendedLimit: Money | null;
+  basis: "essential_plus_5_percent" | "discretionary_minus_10_percent" | "insufficient_history";
+  currentLimit: Money | null;
+}
+
+interface Period { dateFrom: IsoDate; dateTo: IsoDate }
+interface CategoryChange {
+  categoryId: string | null; category: string; amount: Money; share: number; transactionCount: number;
+  previousAmount: Money; change: Money; changeRatio: number | null; isNew: boolean;
+}
+interface UnusualExpense {
+  transactionId: string | null; date: IsoDate; merchant: string | null; categoryId: string;
+  category: string; amount: Money; typicalAmount: Money; timesTypical: number | null;
+  historyCount: number; score: number | null; rule: "robust_z" | "far_above_regular_spending";
+  explanation: string;
+}
+interface SpendingInsights {
+  month: YearMonth; asOf: IsoDate; algorithmVersion: string; isPartialMonth: boolean;
+  period: Period; comparedTo: Period; totalSpent: Money; previousTotalSpent: Money;
+  change: Money; changeRatio: number | null; categories: CategoryChange[];
+  biggestIncreases: CategoryChange[]; biggestDecreases: CategoryChange[];
+  unusualExpenses: UnusualExpense[];
+  recurring: { activeCount: number; monthlyOutflow: Money; subscriptionCount: number; subscriptionsMonthly: Money };
+}
+interface Leak {
+  id: string; kind: "subscription" | "fees" | "duplicate";
+  basis: "actual_cost_change" | "actual_cost" | "possible_duplicate_charge";
+  title: string; description: string; amount: Money; countsTowardTotal: boolean; transactionIds: string[];
+}
+interface LeakList {
+  month: YearMonth; asOf: IsoDate; algorithmVersion: string; period: Period; items: Leak[];
+  actualMonthlyTotal: Money; possibleDuplicateTotal: Money;
+  counts: { subscription: number; fees: number; duplicate: number };
+}
+interface InsightAlerts { month: YearMonth; asOf: IsoDate; items: Alert[];
+                          counts: { critical: number; warning: number; info: number } }
+interface InsightSummary {
+  month: YearMonth; asOf: IsoDate; isPartialMonth: boolean;
+  spending: { totalSpent: Money; previousTotalSpent: Money; changeRatio: number | null; topCategory: string | null };
+  budgets: BudgetSummary;
+  leaks: { count: number; actualMonthlyTotal: Money; possibleDuplicateTotal: Money };
+  unusualExpenseCount: number; alertCounts: { critical: number; warning: number; info: number };
+}
+```
+
+Suggested screens:
+1. **Budgets:** `GET /budgets` for the month picker; progress bar = `utilization` (cap the bar at
+   100%, show `overBy` when exceeded). Colour by `status`. Show `alerts[].message` above the list.
+   Create with `POST /budgets` (offer expense categories only), edit the limit with `PATCH`,
+   delete with `DELETE` (204). "Suggest limits" uses `GET /budgets/recommendations`; when
+   `basis` is `insufficient_history`, say "needs 2 months of history".
+2. **Spending insights:** `GET /insights/spending`; when `isPartialMonth` is true, label the
+   comparison "vs the same days last month". Show each unusual expense's `explanation` as is.
+3. **Leaks:** `GET /insights/leaks`. Show `actualMonthlyTotal` as "money leaking each month"
+   and `possibleDuplicateTotal` separately as "possible duplicates to check"; never add them.
+   Phrase duplicates as "possible", exactly as `title` / `description` do.
+4. **Dashboard card:** `GET /insights/summary` gives one snapshot (spending, budget status, leak
+   totals, alert counts) until dashboard v0.4 (M6) integrates these figures.
+5. Errors: `409 BUDGET_ALREADY_EXISTS` → "A budget for this category and month exists" (link
+   to `details.budgetId`); `422 CATEGORY_NOT_EXPENSE`; `422 INVALID_MONTH` from the month picker.
+
 ## Needed on the frontend (all endpoints)
 
 1. **Authentication (server-side).**
@@ -328,7 +626,8 @@ categories are mapped to icons by slug.
 
 **Madhav (backend):**
 1. A separate Neon `dev` branch with demo data for Sahil's local testing, with credentials shared securely (never by chat or git).
-2. Phase 2 M1: recurring-payment APIs, which turn on `upcomingBills`.
+2. Phase 2 M1: recurring-payment APIs are implemented on `backend/core` (not yet committed).
+   The dashboard's `upcomingBills` is switched on in M6.
 3. Apply migration `0003` to production at the release milestone (M7), after approval. Until
    then the production database is at revision `0002` and the M0 endpoints can't be used
    against it.

@@ -77,6 +77,85 @@ from all totals). Definitions of every analytics figure live in `app/engines/ana
   non-essential, fixed id `2053047c-b3bf-55b7-98c0-cd7c6babcba2`), for fees and charges.
   There are 33 system categories.
 
+## Phase 2 shared building blocks
+
+| Module | Purpose |
+|---|---|
+| `engines/stats.py` | Decimal-only median, MAD, shares within a tolerance, linear scores, coefficient of variation, safe ratios, rounding up to ₹100 |
+| `engines/schedule.py` | Due dates for weekly/monthly/quarterly/yearly payments (month-end clamping), next occurrence, month-elapsed fraction |
+| `engines/merchant.py` | Merchant normalisation and matching keys (`type:merchant`; separate payments to one merchant add the schedule slot, e.g. `:d05` or `:mon`, and only if two share a slot also the amount, e.g. `:d20:649.00`) |
+| `services/analytics.fetch_ledger` | One user-scoped query returning `TxnRecord`s with id, account, payment mode, reference and linked recurring payment (extra fields default to `None`, so existing callers are unchanged) |
+| `schemas.common.Alert` | Shared `{severity, code, message, details}` alert |
+| `core.money.format_inr` | Indian-grouped rupee text for messages only (`₹1,20,000.00`) |
+
+## Recurring payments (Phase 2 M1)
+
+- `engines/recurring.py` is pure: detection (monthly/weekly), bill status, amount changes.
+  `services/recurring.py` loads data, applies ownership and the duplicate rule, and saves.
+- **No automatic tracking.** Candidates are computed on request; only `confirm` writes, and it
+  recomputes the candidates server-side rather than trusting client data.
+- **Duplicates:** refused (`409`) only for the same type + merchant, amount within 15%, same
+  schedule slot (`engines/schedule.Slot`: frequency + day within 3 days or same weekday) and
+  compatible accounts. Other payments get a free `match_key`: base, base + slot
+  (`:d05`, `:mon`), base + slot + amount, then a numbered suffix. Slot keys don't change when
+  a price changes. The partial unique index `uq_recurring_payments_user_match_key` makes
+  simultaneous confirmations safe (the loser gets `409` after a rollback); other integrity
+  errors become `409 DATA_CONFLICT`.
+- **Detection of busy merchants:** split by schedule first, amount second; split series must
+  look like fixed charges (all within ±15% or ≥ 75% exact repeats). Weekly patterns in
+  discretionary categories need a fixed amount (±2%).
+- **Amount-change alerts** count linked transactions and unlinked ones only when they are the
+  single plausible payment in a due-date window.
+- **Paid status** is computed, never stored. Bills include each payment's current-cycle due
+  date (so unpaid ones stay overdue). Paid needs a linked transaction (late payments count until
+  the next due date) or a strict unlinked match (type, merchant, account, amount within 15%,
+  within 5 days; 2 for weekly); each transaction pays one due date.
+- **Delete** unlinks the payment's transactions first (the composite foreign key has no
+  `ON DELETE` action), then deletes the payment.
+- Known limitations are listed in `API_CONTRACT.md` → Recurring payments → Known limitations.
+- **Not built yet:** rejecting candidates. Proposed migration `0004` adds one shared table
+  `dismissals (id, user_id → users ON DELETE CASCADE, subject_type VARCHAR(30) CHECK IN
+  ('recurring_candidate', 'leak'), subject_key VARCHAR(200), created_at)` with
+  `UNIQUE (user_id, subject_type, subject_key)`, also for dismissing leaks in M3. It needs
+  approval before it is created.
+
+## Forecasting and health score (Phase 2 M4 + M5)
+
+- **No schema change.** Uses tracked recurring payments, account balances (`0003`), the profile
+  (`low_balance_threshold`, `emergency_fund_target_months`), goals and budgets.
+- `services/forecast.load_finance` is the shared loader: one transaction query (6 months, 7 for
+  the health score), recurring payments, accounts and profile, all user-scoped.
+- `engines/forecast.py` (pure): variable baseline (median of non-recurring monthly totals;
+  recurring = linked or strictly matched, reusing M1's matcher), recurring flows by due date
+  (`engines/schedule.py`), monthly forecasts, confidence (3 data checks), backtest accuracy
+  (WAPE with zero-actual rules), per-account liquid balance catch-up, daily projection and the
+  default low-balance threshold.
+- `engines/health.py` (pure): the six factors with targets, notes and recommendation templates,
+  weight re-balancing, bands, contributions, and a like-for-like `changeFromLastMonth`
+  (without the emergency-fund factor).
+- Known limitations: `API_CONTRACT.md` → Financial health score → Known limitations.
+
+## Budgets and spending insights (Phase 2 M2 + M3)
+
+- **No schema change.** Budgets use the existing `budgets` table (one row per user, expense
+  category and month; `uq_budgets_user_category_month`, `limit_amount > 0`, `month` on the 1st).
+- `engines/budgets.py` (pure): spent per category (expenses only), utilisation, projection from
+  the 5th, status (exceeded → warning → healthy), totals, recommendations (median of the
+  previous 3 active months × 1.05 essential / × 0.90 discretionary, rounded up to ₹100).
+- `engines/insights.py` (pure): comparison periods (current month month-to-date vs the same
+  days of last month), month-on-month by category (reusing `analytics.category_breakdown` and
+  `dashboard.change_ratio`), unusual expenses (robust z-score on 180 days of same-category
+  history, plus at least ₹500 and 2× above the typical amount), and leaks: price rises (from `engines/recurring.py`, M1), `bank_charges` fees, and
+  strict possible duplicates that never count toward actual totals.
+- `services/insights.py` loads the user's data once per request (one transaction query
+  covering 365 days before the month, one category query, one recurring query) and reuses the
+  budget service for budget alerts. `alerts` and `summary` combine budgets, leaks and unusual
+  expenses.
+- All amounts are `Decimal`; ratios are rounded half-up to 4 places; messages use
+  `format_inr`. Every query is scoped to the user (`owned_select`, `visible_categories_select`,
+  `fetch_ledger`, `fetch_records`).
+- Known limitations are listed in `API_CONTRACT.md` → Spending insights → Known limitations.
+
 ## Migration `0003` (phase 2 foundations)
 
 - **Additive only:** the columns, constraints, partial unique index and category row above.
@@ -137,7 +216,10 @@ through `app/services/demo.py`, which:
 | 1.x ✅ (partial) | Dashboard overview `GET /api/v1/dashboard/overview` (contract v0.3; health score, bills and leaks reported as not yet available) |
 | 1.x | Goals/budgets CRUD, custom categories, CSV import |
 | 2 M0 ✅ (not yet in production) | Profile `GET`/`PUT`; account create/edit with balances; migration `0003` |
-| 2 M1–M7 (planned) | Recurring payments (detection, CRUD, upcoming bills), budgets, spending insights and leaks, forecasting, health score, dashboard v0.4, release |
+| 2 M1 (in progress, uncommitted) | Recurring payments: detection, confirmation, CRUD, upcoming bills, amount-change alerts |
+| 2 M2 + M3 (uncommitted) | Budgets (CRUD, utilisation, status, alerts, recommendations); spending insights (month-on-month, unusual expenses, leaks, alerts, summary) |
+| 2 M4 + M5 (uncommitted) | Forecast (1–3 months, confidence, backtest accuracy, cash-flow projection, low-balance alerts); health score (6 factors) |
+| 2 M6–M7 (planned) | Dashboard v0.4, release readiness |
 | 2 | Financial Health Score, Money Leak Detector, Financial Calendar |
 | 3 | Forecasting, Stress Testing, Digital Twin / what-if |
 | 4 | AI Financial Copilot (Claude API, tool use over engines) |
