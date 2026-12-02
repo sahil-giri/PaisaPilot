@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=60, ge=1, le=60 * 24 * 7)
 
+    ai_provider_mode: Literal["mock", "openai", "disabled"] | None = None
+    openai_api_key: SecretStr | None = None
+    openai_model: str = "gpt-4.1-mini"
+    openai_timeout_seconds: float = Field(default=15.0, ge=1, le=60)
+
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
 
     @field_validator("database_url", "database_url_direct", mode="before")
@@ -50,6 +55,12 @@ class Settings(BaseSettings):
         elif len(self.jwt_secret_key) < 32:
             raise ValueError("JWT_SECRET_KEY must be at least 32 characters")
         return self
+
+    @property
+    def effective_ai_provider_mode(self) -> Literal["mock", "openai", "disabled"]:
+        if self.ai_provider_mode is not None:
+            return self.ai_provider_mode
+        return "disabled" if self.environment == "production" else "mock"
 
     @property
     def cors_origin_list(self) -> list[str]:

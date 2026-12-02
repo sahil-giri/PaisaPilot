@@ -42,6 +42,7 @@ class FakeSession:
         self.calls: list[tuple[str, object]] = []
         self.commit_error = commit_error
         self.candidate_source = "manual"
+        self.detected_payment_id = None
 
     def add(self, obj):
         self.calls.append(("add", obj))
@@ -49,6 +50,8 @@ class FakeSession:
             obj.id = uuid.uuid4()
 
     def scalar(self, stmt):
+        if stmt.selected_columns.keys() == ["id"]:
+            return self.detected_payment_id
         return self.candidate_source
 
     def commit(self):

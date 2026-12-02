@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import reject_unknown_query_params
 from app.api.v1 import (
     accounts,
+    ai,
     analytics,
     auth,
     budgets,
@@ -20,6 +21,7 @@ from app.api.v1 import (
 
 api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(reject_unknown_query_params)])
 api_router.include_router(auth.router)
+api_router.include_router(ai.router)
 api_router.include_router(transactions.router)
 api_router.include_router(statement_imports.router)
 api_router.include_router(reference.router)

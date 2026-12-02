@@ -300,19 +300,44 @@ def test_other_users_account_is_404_and_unchanged(db_client, db_session, asha, r
     assert db_client.get(ACCOUNTS, headers=r_auth).json()["items"] == []
 
 
-def test_new_account_is_not_demo_and_patch_keeps_demo_flag(db_client, db_session, asha):
+def test_real_account_hides_demo_account_from_patch(db_client, db_session, asha):
     user, auth = asha
-    created = db_client.post(ACCOUNTS, json={"name": "Cash", "accountType": "cash"}, headers=auth)
-    row = db_session.get(Account, uuid.UUID(created.json()["id"]))
-    assert row.is_demo is False
-
     demo = make_account(db_session, user, "Demo Savings")
     demo.is_demo = True
     db_session.flush()
-    r = db_client.patch(f"{ACCOUNTS}/{demo.id}", json={"isActive": False}, headers=auth)
-    assert r.status_code == 200
+    demo_id = demo.id
+    before = {column.key: getattr(demo, column.key) for column in Account.__table__.columns}
+
+    created = db_client.post(ACCOUNTS, json={"name": "Cash", "accountType": "cash"}, headers=auth)
+    assert created.status_code == 201
+    real = db_session.get(Account, uuid.UUID(created.json()["id"]))
+    assert real.is_demo is False
+
+    response = db_client.patch(
+        f"{ACCOUNTS}/{demo_id}", json={"name": "Changed", "isActive": False}, headers=auth
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "ACCOUNT_NOT_FOUND"
+    db_session.expire_all()
+    saved = db_session.get(Account, demo_id)
+    assert saved is not None and saved.is_demo is True
+    assert {
+        column.key: getattr(saved, column.key) for column in Account.__table__.columns
+    } == before
+
+
+def test_demo_only_account_can_be_edited_without_becoming_real(db_client, db_session, asha):
+    user, auth = asha
+    demo = make_account(db_session, user, "Demo Savings")
+    demo.is_demo = True
+    db_session.flush()
+
+    response = db_client.patch(
+        f"{ACCOUNTS}/{demo.id}", json={"name": "Edited demo", "isActive": False}, headers=auth
+    )
+    assert response.status_code == 200, response.text
     db_session.refresh(demo)
-    assert demo.is_demo is True and demo.is_active is False
+    assert (demo.name, demo.is_active, demo.is_demo) == ("Edited demo", False, True)
 
 
 @pytest.mark.parametrize(
@@ -494,7 +519,7 @@ def test_downgrade_refuses_and_changes_nothing(migrated_engine, committed_user, 
         setup(s, uid)
         s.commit()
     before = _schema_state(migrated_engine)
-    assert before["revision"] == "0004"
+    assert before["revision"] == "0005"
 
     with pytest.raises(DBAPIError) as exc:
         command.downgrade(_alembic_config(), "0002")
@@ -510,7 +535,7 @@ def test_downgrade_refuses_and_changes_nothing(migrated_engine, committed_user, 
 def test_downgrade_to_0002_and_upgrade_back_round_trip(migrated_engine):
     cfg = _alembic_config()
     before = _schema_state(migrated_engine)
-    assert before["revision"] == "0004" and _columns(before) >= M0_COLUMNS
+    assert before["revision"] == "0005" and _columns(before) >= M0_COLUMNS
     try:
         command.downgrade(cfg, "0002")
         down = _schema_state(migrated_engine)

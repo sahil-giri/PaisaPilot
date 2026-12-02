@@ -14,6 +14,7 @@ USER_OWNED_TABLES = {
     "financial_goals",
     "budgets",
     "statement_imports",
+    "ai_conversations",
 }
 MONEY_COLUMNS = {
     ("financial_profiles", "monthly_income"),

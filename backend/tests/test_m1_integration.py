@@ -25,6 +25,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.session import build_engine, get_db
 from app.main import app
+from app.models.enums import RecurringSource, TxnSource
 from app.models.recurring import RecurringPayment
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -154,6 +155,67 @@ def test_confirm_end_to_end_with_bills(api, session):
         ("2026-12-20", "scheduled", None),
     ]
     assert bills["totalDue"] == "649.00"
+
+
+def test_reconfirm_detected_candidate_returns_existing_id(api, session):
+    owner, owner_auth = make_user(session, "m1.reconfirm@example.test")
+    _, foreign_auth = make_user(session, "m1.reconfirm-other@example.test")
+    _netflix_history(session, owner)
+    route = f"{URL}/candidates/confirm"
+    request = {"matchKey": "expense:netflix"}
+
+    created = api.post(route, json=request, headers=owner_auth)
+    assert created.status_code == 201, created.text
+    repeat = api.post(route, json=request, headers=owner_auth)
+    assert repeat.status_code == 409
+    assert repeat.json()["error"]["code"] == "RECURRING_ALREADY_TRACKED"
+    assert repeat.json()["error"]["details"] == {"recurringPaymentId": created.json()["id"]}
+
+    for key, auth in [(request["matchKey"], foreign_auth), ("expense:missing", owner_auth)]:
+        missing = api.post(route, json={"matchKey": key}, headers=auth)
+        assert missing.status_code == 404
+        assert missing.json()["error"]["code"] == "CANDIDATE_NOT_FOUND"
+        assert missing.json()["error"]["details"] == {"matchKey": key}
+
+
+def test_reconfirm_does_not_expose_hidden_demo_payment(api, session):
+    owner, auth = make_user(session, "m1.reconfirm-demo@example.test")
+    _netflix_history(session, owner, source=TxnSource.DEMO)
+    route = f"{URL}/candidates/confirm"
+    request = {"matchKey": "expense:netflix"}
+    created = api.post(route, json=request, headers=auth)
+    assert created.status_code == 201, created.text
+    row = session.get(RecurringPayment, uuid.UUID(created.json()["id"]))
+    assert row.is_demo and row.source == RecurringSource.DETECTED
+    make_account(session, owner, "Real")
+    hidden = api.post(route, json=request, headers=auth)
+    assert hidden.status_code == 404
+    assert hidden.json()["error"]["code"] == "CANDIDATE_NOT_FOUND"
+    assert hidden.json()["error"]["details"] == request
+
+
+def test_reconfirm_uses_exact_key_when_another_payment_owns_candidate_key(api, session):
+    owner, auth = make_user(session, "m1.reconfirm-collision@example.test")
+    _netflix_history(session, owner)
+    manual = api.post(
+        URL,
+        json={**NETFLIX_BODY, "amount": "199.00", "dayOfMonth": 5, "startDate": "2026-06-05"},
+        headers=auth,
+    )
+    assert manual.status_code == 201, manual.text
+    route = f"{URL}/candidates/confirm"
+    request = {"matchKey": "expense:netflix"}
+    confirmed = api.post(route, json=request, headers=auth)
+    assert confirmed.status_code == 201, confirmed.text
+    detected = session.get(RecurringPayment, uuid.UUID(confirmed.json()["id"]))
+    assert detected.match_key == "expense:netflix:d20"
+
+    stale = api.post(route, json=request, headers=auth)
+    assert stale.status_code == 404
+    assert stale.json()["error"]["code"] == "CANDIDATE_NOT_FOUND"
+    exact = api.post(route, json={"matchKey": detected.match_key}, headers=auth)
+    assert exact.status_code == 409
+    assert exact.json()["error"]["details"] == {"recurringPaymentId": confirmed.json()["id"]}
 
 
 # ---------- 3. two simultaneous confirmations ------------------------------------------------

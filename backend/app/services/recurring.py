@@ -347,6 +347,15 @@ def confirm_candidate(
         (c for c in _detect(db, user_id, as_of) if c.match_key == data.match_key), None
     )
     if candidate is None:
+        # A confirmation committed by another request can suppress the candidate in _detect.
+        existing_id = db.scalar(
+            financial_select(RecurringPayment, user_id, RecurringPayment.id).where(
+                RecurringPayment.source == RecurringSource.DETECTED,
+                RecurringPayment.match_key == data.match_key,
+            )
+        )
+        if existing_id is not None:
+            raise _duplicate(existing_id)
         raise AppError(
             404,
             "CANDIDATE_NOT_FOUND",
