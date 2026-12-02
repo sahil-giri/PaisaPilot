@@ -1,7 +1,8 @@
 # PaisaPilot API contract
 
 Audience: frontend (Sahil). Status: **Phase 1** (financial data foundation) plus the dashboard
-overview (contract v0.3), wire format v1.1.
+overview (contract v0.3) and **Phase 2 M0** (profile, account create/edit and balances; M0
+contract v0.2), wire format v1.1.
 Everything documented here is implemented. Endpoints under **Planned** may still change.
 Frontend migration notes: [`FRONTEND_INTEGRATION.md`](FRONTEND_INTEGRATION.md).
 
@@ -97,8 +98,9 @@ Branch on `error.code`, not on `message` (messages may be reworded).
 | `NOT_FOUND` | 404 | Unknown route |
 | `TRANSACTION_NOT_FOUND` | 404 | No such transaction **for this user** (another user's ID looks identical to a missing one) |
 | `CATEGORY_NOT_FOUND` | 404 | `categoryId` is neither a system category nor one of yours |
-| `ACCOUNT_NOT_FOUND` | 404 | `accountId` is not one of your accounts |
+| `ACCOUNT_NOT_FOUND` | 404 | `accountId` (or the account in `PATCH /accounts/{id}`) is not one of your accounts |
 | `CATEGORY_TYPE_MISMATCH` | 422 | Category `kind` doesn't match `txnType`; `details` has both |
+| `NEGATIVE_BALANCE_NOT_ALLOWED` | 422 | A negative `currentBalance` on an account that is not `credit_card` or `loan`; `details` has `accountType` and `currentBalance` |
 | `INVALID_DATE_RANGE` | 422 | `dateFrom` is after `dateTo` |
 | `DATE_RANGE_TOO_LARGE` | 422 | Analytics range longer than 731 days |
 | `INVALID_MONTH` | 422 | `endMonth` is malformed or in the future |
@@ -191,7 +193,9 @@ transfer), then group, then name.
 ```
 
 System category IDs are **fixed in every environment**, so you may hard-code them (e.g. for
-icons). Prefer looking them up by `slug`.
+icons). Prefer looking them up by `slug`. There are **33** system categories; `bank_charges`
+(Fees & Charges: bank fees, card annual fees, late-payment and other charges) was added by
+migration `0003` in Phase 2 M0.
 
 | slug | name | kind | group | id |
 |---|---|---|---|---|
@@ -218,6 +222,7 @@ icons). Prefer looking them up by `slug`.
 | `subscriptions` | Subscriptions | expense | Lifestyle | `049970b5-de95-5840-8836-aaab2a181fb7` |
 | `personal_care` | Personal Care | expense | Lifestyle | `89811df2-f266-5b13-8e94-9f26d6fca2de` |
 | `travel` | Travel | expense | Lifestyle | `8798766b-9417-5097-8e07-79e3aa7ea020` |
+| `bank_charges` | Fees & Charges | expense | Other | `2053047c-b3bf-55b7-98c0-cd7c6babcba2` |
 | `gifts_donations` | Gifts & Donations | expense | Other | `447db02f-916a-5061-a82b-47f9eccd20d4` |
 | `other_expense` | Other Expense | expense | Other | `b1c9ee01-acab-5f32-90dd-86389391ff23` |
 | `sip_mutual_funds` | SIP / Mutual Funds | investment | Investments | `a17d2e90-0b47-5d20-8a2f-9e2c8c0a10ec` |
@@ -230,9 +235,38 @@ icons). Prefer looking them up by `slug`.
 
 ## Accounts
 
+All account endpoints require `Authorization: Bearer <accessToken>` and only ever see the
+caller's own accounts. Only the last 4 digits of any account or card number are accepted or
+stored.
+
+### Account object
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID string | |
+| `name` | string | 1–80 characters |
+| `accountType` | enum | `savings`, `current`, `credit_card`, `wallet`, `cash`, `loan`, `investment` |
+| `institution` | string or `null` | Up to 80 characters |
+| `last4` | string or `null` | Exactly 4 digits, e.g. `"4821"` |
+| `isActive` | boolean | |
+| `currentBalance` | money string or `null` | **Added in M0.** A balance the user entered, not a live bank balance. Signed (see below). |
+| `balanceAsOf` | date or `null` | **Added in M0.** The date `currentBalance` was correct. `currentBalance` and `balanceAsOf` are always both set or both `null`. |
+
+The first six fields are unchanged from Phase 1 and keep their order; the two balance fields are
+appended. `isDemo` and `userId` are never returned.
+
+**Balance sign convention.** A balance is what the user *has*:
+- `savings`, `current`, `wallet`, `cash` and `investment` accounts: `0.00` or positive. A
+  negative value is rejected with `422 NEGATIVE_BALANCE_NOT_ALLOWED`.
+- `credit_card` and `loan` accounts: amounts owed are **negative**, e.g. card dues of
+  ₹12,345.67 are `"-12345.67"`. Zero and positive values are also allowed.
+
+**Stale balances.** Balances are snapshots; always show `balanceAsOf` next to the amount
+(e.g. "₹84,250.00 as of 1 Dec 2026") and let the user update it.
+
 ### `GET /api/v1/accounts`
-The user's accounts, ordered by name. Read-only in Phase 1 (accounts come from demo data;
-create/edit endpoints are planned). Only the last 4 digits of any number are stored.
+The user's accounts, ordered by name, then `id`. Accounts without a balance have
+`currentBalance: null` and `balanceAsOf: null`.
 
 `200 OK`:
 ```json
@@ -244,7 +278,9 @@ create/edit endpoints are planned). Only the last 4 digits of any number are sto
       "accountType": "credit_card",
       "institution": "Demo Bank",
       "last4": "9017",
-      "isActive": true
+      "isActive": true,
+      "currentBalance": null,
+      "balanceAsOf": null
     },
     {
       "id": "97042c7d-b8e9-5e18-acf9-7050be5300a0",
@@ -252,12 +288,223 @@ create/edit endpoints are planned). Only the last 4 digits of any number are sto
       "accountType": "savings",
       "institution": "Demo Bank",
       "last4": "4821",
-      "isActive": true
+      "isActive": true,
+      "currentBalance": null,
+      "balanceAsOf": null
     }
   ]
 }
 ```
-`accountType`: `savings`, `current`, `credit_card`, `wallet`, `cash`, `loan`, `investment`.
+Errors: `401 NOT_AUTHENTICATED`, `422 UNKNOWN_QUERY_PARAMETER` (this endpoint takes no query
+parameters).
+
+### `POST /api/v1/accounts`
+Creates an account for the caller. Accounts created through the API are always real data
+(never demo data).
+
+```json
+{
+  "name": "HDFC Salary Account",
+  "accountType": "savings",
+  "institution": "HDFC Bank",
+  "last4": "4821",
+  "currentBalance": "84250.00",
+  "balanceAsOf": "2026-12-01"
+}
+```
+
+| Field | Required | Rules |
+|---|---|---|
+| `name` | yes | Trimmed; 1–80 characters |
+| `accountType` | yes | One of the 7 values above |
+| `institution` | no (default `null`) | Trimmed; up to 80 characters; an empty or blank string is stored as `null` |
+| `last4` | no (default `null`) | A string of exactly 4 digits (`^[0-9]{4}$`); full numbers and JSON numbers are rejected |
+| `isActive` | no (default `true`) | JSON `true` or `false` only (not `"true"` or `1`) |
+| `currentBalance` | no (default `null`) | Money string (or integer), 2 decimal places at most, at most 12 digits before the point; may be negative only for `credit_card` and `loan` |
+| `balanceAsOf` | no (default `null`) | `YYYY-MM-DD`, from `2000-01-01` to **today in India time** (not in the future) |
+
+**Balance pair rule:** send `currentBalance` and `balanceAsOf` together (both values, or both
+`null`), or leave both out. Sending only one, or one value with the other `null`, is a
+`422 VALIDATION_ERROR`.
+
+Unknown keys (including `isDemo`, `userId`, `id` and snake_case keys) are rejected with `422`.
+
+`201 Created`: the account object.
+```json
+{
+  "id": "c3b1f2a4-5d6e-4f70-8a9b-0c1d2e3f4a5b",
+  "name": "HDFC Salary Account",
+  "accountType": "savings",
+  "institution": "HDFC Bank",
+  "last4": "4821",
+  "isActive": true,
+  "currentBalance": "84250.00",
+  "balanceAsOf": "2026-12-01"
+}
+```
+
+### `PATCH /api/v1/accounts/{id}`
+Partial update of one of the caller's accounts. **Only the fields you send change**; everything
+else keeps its stored value, so you can rename an account or deactivate it without resending
+the balance.
+
+```json
+{ "currentBalance": "84250.00", "balanceAsOf": "2026-12-02" }
+```
+
+- Same field rules as `POST`, but every field is optional.
+- `name`, `accountType` and `isActive` can't be set to `null`. `institution` and `last4` can be
+  sent as `null` to clear them.
+- **Balance pair rule:** as for `POST`. To clear a balance, send
+  `{"currentBalance": null, "balanceAsOf": null}`.
+- **The negative-balance rule is checked on the account as it would be after the update.**
+  For example, changing a credit card with balance `"-5000.00"` to `"savings"` is rejected
+  unless the same request also sets a non-negative balance or clears it. When a request is
+  rejected, nothing is changed.
+- `{}` is accepted and returns the account unchanged.
+- Two updates of the same account at the same time are applied one after the other, and each is
+  validated against the latest saved account.
+
+`200 OK`: the updated account object.
+
+Errors: `404 ACCOUNT_NOT_FOUND` when the ID is unknown **or belongs to another user** (the two
+are indistinguishable).
+
+### Account errors (`POST` and `PATCH`)
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `NOT_AUTHENTICATED` | Missing, invalid or expired token |
+| 404 | `ACCOUNT_NOT_FOUND` | `PATCH` only: no such account for this user |
+| 422 | `VALIDATION_ERROR` | A field rule or the balance pair rule failed; also a malformed `{id}` |
+| 422 | `NEGATIVE_BALANCE_NOT_ALLOWED` | Negative balance on a type other than `credit_card` / `loan` |
+| 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
+| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable |
+
+Examples (real responses):
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [
+  { "field": "body", "message": "Value error, currentBalance and balanceAsOf must be provided together", "type": "value_error" } ] } }
+```
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [
+  { "field": "body.balanceAsOf", "message": "Value error, balanceAsOf cannot be in the future (India time)", "type": "value_error" } ] } }
+```
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [
+  { "field": "body", "message": "Value error, name cannot be null", "type": "value_error" } ] } }
+```
+```json
+{ "error": { "code": "NEGATIVE_BALANCE_NOT_ALLOWED", "message": "Only credit_card and loan accounts can have a negative balance",
+  "details": { "accountType": "wallet", "currentBalance": "-250.00" } } }
+```
+```json
+{ "error": { "code": "ACCOUNT_NOT_FOUND", "message": "Account not found", "details": null } }
+```
+
+Rules that involve more than one field (the balance pair rule, `null` for `name` /
+`accountType` / `isActive`) report `"field": "body"`.
+
+---
+
+## Profile
+
+One financial profile per user. Later Phase 2 features use it (for example the emergency-fund
+target and the low-balance warning threshold). Both endpoints require
+`Authorization: Bearer <accessToken>` and only read or write the caller's own profile.
+
+### Profile object
+
+| Field | Type | Default | Rules (in `PUT`) |
+|---|---|---|---|
+| `exists` | boolean | `false` | Response only: `false` until the first `PUT` |
+| `monthlyIncome` | money string or `null` | `null` | Non-negative |
+| `incomeType` | enum or `null` | `null` | `salaried`, `self_employed`, `business`, `freelance`, `other` |
+| `dependents` | integer | `0` | JSON integer 0–20 (not `"2"`, not `true`) |
+| `cityTier` | integer or `null` | `null` | JSON integer 1–3 |
+| `taxRegime` | enum or `null` | `null` | `old`, `new` |
+| `riskAppetite` | enum or `null` | `null` | `low`, `moderate`, `high` |
+| `emergencyFundTargetMonths` | integer | `6` | JSON integer 1–24 |
+| `lowBalanceThreshold` | money string or `null` | `null` | Non-negative. `null` means "use the default threshold" |
+| `createdAt` | timestamp or `null` | `null` | Response only |
+| `updatedAt` | timestamp or `null` | `null` | Response only |
+
+Money fields follow the usual rules: 2-place strings (integers accepted, floats rejected), at
+most 12 digits before the point.
+
+### `GET /api/v1/profile`
+Always `200`. Before the first `PUT` it returns the defaults with `exists: false` and `null`
+timestamps; nothing is saved by a `GET`.
+
+```json
+{
+  "exists": false,
+  "monthlyIncome": null,
+  "incomeType": null,
+  "dependents": 0,
+  "cityTier": null,
+  "taxRegime": null,
+  "riskAppetite": null,
+  "emergencyFundTargetMonths": 6,
+  "lowBalanceThreshold": null,
+  "createdAt": null,
+  "updatedAt": null
+}
+```
+
+### `PUT /api/v1/profile`
+Creates or **replaces** the whole profile. Any field left out takes its default (the values
+`GET` shows before the first save), so send the complete profile every time, typically the
+values from `GET` with the user's edits applied. A JSON body is required; `{}` resets every field
+to its default.
+
+```json
+{
+  "monthlyIncome": "120000.00",
+  "incomeType": "salaried",
+  "dependents": 1,
+  "cityTier": 1,
+  "taxRegime": "new",
+  "riskAppetite": "moderate",
+  "emergencyFundTargetMonths": 6,
+  "lowBalanceThreshold": "10000.00"
+}
+```
+
+`201 Created` the first time, `200 OK` afterwards (same body shape):
+```json
+{
+  "exists": true,
+  "monthlyIncome": "120000.00",
+  "incomeType": "salaried",
+  "dependents": 1,
+  "cityTier": 1,
+  "taxRegime": "new",
+  "riskAppetite": "moderate",
+  "emergencyFundTargetMonths": 6,
+  "lowBalanceThreshold": "10000.00",
+  "createdAt": "2026-12-02T09:30:00Z",
+  "updatedAt": "2026-12-02T09:30:00Z"
+}
+```
+`createdAt` never changes after the first save; `updatedAt` changes on every `PUT`. If two first
+saves arrive at the same moment, one gets `201`, the other `200`, and the user still has exactly
+one profile.
+
+Errors:
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `NOT_AUTHENTICATED` | Missing, invalid or expired token |
+| 422 | `VALIDATION_ERROR` | A field rule failed, an unknown key (e.g. `userId`, `isDemo`, snake_case), or no body |
+| 422 | `UNKNOWN_QUERY_PARAMETER` | Any query parameter is sent |
+| 503 | `DATABASE_UNAVAILABLE` / `DATABASE_NOT_CONFIGURED` | Database unreachable |
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Request validation failed", "details": [
+  { "field": "body.dependents", "message": "Input should be a valid integer", "type": "int_type" },
+  { "field": "body.cityTier", "message": "Input should be less than or equal to 3", "type": "less_than_equal" } ] } }
+```
 
 ---
 
@@ -692,7 +939,7 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 | Phase | Endpoints |
 |---|---|
-| later in 1.x | Accounts create/edit, custom categories, `GET/PUT /profile`, goals and budgets CRUD, recurring payments CRUD (which turns on dashboard `upcomingBills`), `POST /transactions/import` (CSV) |
+| later in 1.x | Custom categories, goals and budgets CRUD, recurring payments CRUD (which turns on dashboard `upcomingBills`), `POST /transactions/import` (CSV) |
 | 2 | `GET /health-score`, `GET /health-score/history`, `GET /leaks`, `PATCH /leaks/{id}`, `GET /calendar?month=YYYY-MM` + events CRUD |
 | 3 | `GET /forecast?months=6`, `GET /stress-test/scenarios`, `POST /stress-test`, `POST /simulations/what-if`, `GET /simulations/{id}` |
 | 4 | `POST /copilot/chat`, `GET /copilot/conversations` |
@@ -701,6 +948,7 @@ The CLI equivalent, from `backend/`, is `python -m app.demo.seed --email demo@pa
 
 | Date | Change |
 |---|---|
+| 2026-12-02 | **Phase 2 M0 (contract v0.2), additive:** `GET`/`PUT /api/v1/profile`; `POST /api/v1/accounts` and `PATCH /api/v1/accounts/{id}`; `currentBalance` and `balanceAsOf` appended to the account object (also in `GET /accounts`); new error code `NEGATIVE_BALANCE_NOT_ALLOWED`; new system category `bank_charges` (33 in total). No existing field changed. Requires database migration `0003`. |
 | 2026-12-02 | **Dashboard overview (contract v0.3):** `GET /api/v1/dashboard/overview` implemented, with `thisMonth.investments`, `netSurplusThisMonth` (before investments), `changeVsLastMonth`, and `availability` flags; health score, upcoming bills and leaks are not available yet. Category `share` wording changed: shares sum to **approximately** 1 (rounding), no longer documented as exactly 1. |
 | 2026-12-02 | **Wire format v1.1 (breaking):** every JSON key and query parameter is now camelCase; `savingsRate` and category `share` (renamed from `share_percent`) are numeric ratios 0–1 instead of percent strings; unknown query parameters return `422 UNKNOWN_QUERY_PARAMETER`; `algorithmVersion` is `1.1`. Money is unchanged (2-place decimal strings). |
 | 2026-12-02 | Phase 1: transactions CRUD with pagination/filters, categories, accounts, analytics (summary, categories, trends), dev-only demo data. |

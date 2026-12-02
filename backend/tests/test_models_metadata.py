@@ -21,6 +21,9 @@ MONEY_COLUMNS = {
     ("financial_goals", "target_amount"),
     ("financial_goals", "current_amount"),
     ("budgets", "limit_amount"),
+    # migration 0003
+    ("accounts", "current_balance"),
+    ("financial_profiles", "low_balance_threshold"),
 }
 
 
@@ -84,6 +87,38 @@ def test_positive_amount_checks_exist():
     assert checks("recurring_payments")["ck_recurring_payments_amount"] == "amount > 0"
     assert checks("budgets")["ck_budgets_limit_amount"] == "limit_amount > 0"
     assert "ck_accounts_last4" in checks("accounts")
+
+
+def test_0003_constraints_and_index_are_named_and_defined():
+    def checks(table):
+        return {
+            c.name: str(c.sqltext)
+            for c in Base.metadata.tables[table].constraints
+            if isinstance(c, CheckConstraint)
+        }
+
+    assert checks("accounts")["ck_accounts_balance_pair"] == (
+        "(current_balance IS NULL) = (balance_as_of IS NULL)"
+    )
+    assert checks("financial_profiles")["ck_financial_profiles_low_balance_threshold"] == (
+        "low_balance_threshold IS NULL OR low_balance_threshold >= 0"
+    )
+    assert checks("recurring_payments")["ck_recurring_payments_source"] == (
+        "source IN ('manual', 'detected')"
+    )
+
+    rp = Base.metadata.tables["recurring_payments"]
+    assert not rp.c.source.nullable and rp.c.source.server_default.arg == "manual"
+    assert rp.c.match_key.nullable and rp.c.match_key.type.length == 160
+    (ix,) = [i for i in rp.indexes if i.name == "uq_recurring_payments_user_match_key"]
+    assert ix.unique and [c.name for c in ix.columns] == ["user_id", "match_key"]
+    assert str(ix.dialect_options["postgresql"]["where"]) == "match_key IS NOT NULL"
+
+    accounts = Base.metadata.tables["accounts"]
+    profiles = Base.metadata.tables["financial_profiles"]
+    for col in (accounts.c.current_balance, accounts.c.balance_as_of):
+        assert col.nullable
+    assert profiles.c.low_balance_threshold.nullable
 
 
 def test_categories_are_not_user_owned_mixin_but_have_nullable_user_id():

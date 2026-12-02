@@ -233,7 +233,7 @@ def test_categories_and_accounts_endpoints_are_scoped(db_client, db_session, ash
 
     a_cats = db_client.get("/api/v1/categories", headers=a_auth).json()["items"]
     r_cats = db_client.get("/api/v1/categories", headers=r_auth).json()["items"]
-    assert len(a_cats) == 33 and len(r_cats) == 32
+    assert len(a_cats) == 34 and len(r_cats) == 33  # 33 system categories since 0003
     assert "pets" not in {c["slug"] for c in r_cats}
     assert all(c["isSystem"] for c in r_cats)
 

@@ -1,7 +1,8 @@
 # Frontend ↔ backend integration notes
 
 For: Sahil (frontend) · From: Madhav (backend) · Updated: 2026-12-02
-Contract: [`API_CONTRACT.md`](API_CONTRACT.md) (wire format v1.1, dashboard contract v0.3)
+Contract: [`API_CONTRACT.md`](API_CONTRACT.md) (wire format v1.1, dashboard contract v0.3,
+Phase 2 M0 contract v0.2: profile and accounts)
 
 This compares the frontend (merged into `backend/core` from `origin/main` `e7c947d`) with the
 backend. **The backend team has not changed any `frontend/` files.** Everything under "Needed on
@@ -171,6 +172,116 @@ In v1 all three flags are `false` for every user, demo accounts included.
 | `format.ts:18-19`, `amount.tsx:15` | Accept a string and call `Number()` for display only |
 | `mocks/dashboard.ts` | Update to the new types (string amounts, new fields) |
 
+## Profile and accounts (Phase 2 M0)
+
+New endpoints, all requiring `Authorization: Bearer <accessToken>` (sent from the Next server,
+as for the dashboard). Full rules, examples and errors:
+[API_CONTRACT.md → Accounts](API_CONTRACT.md#accounts) and
+[API_CONTRACT.md → Profile](API_CONTRACT.md#profile).
+
+| Method and path | Use | Success |
+|---|---|---|
+| `GET /api/v1/profile` | Load the profile form (defaults with `exists: false` before the first save) | `200` |
+| `PUT /api/v1/profile` | Save the whole profile | `201` first time, `200` after |
+| `GET /api/v1/accounts` | List accounts (now with balances) | `200` |
+| `POST /api/v1/accounts` | Add an account | `201` |
+| `PATCH /api/v1/accounts/{id}` | Edit an account or update its balance | `200` |
+
+There is no `DELETE /accounts/{id}`; to hide an account, send `{"isActive": false}`.
+
+### TypeScript interfaces
+
+```ts
+type Money = string; // "84250.00", "-12345.67"
+type IsoDate = string; // "2026-12-01"
+type AccountType =
+  | "savings" | "current" | "credit_card" | "wallet" | "cash" | "loan" | "investment";
+
+interface Account {
+  id: string;
+  name: string;
+  accountType: AccountType;
+  institution: string | null;
+  last4: string | null;
+  isActive: boolean;
+  currentBalance: Money | null; // signed; null when no balance entered
+  balanceAsOf: IsoDate | null;  // null exactly when currentBalance is null
+}
+
+interface AccountCreate {
+  name: string;
+  accountType: AccountType;
+  institution?: string | null;
+  last4?: string | null;      // exactly 4 digits, as a string
+  isActive?: boolean;         // default true
+  currentBalance?: Money | null; // send together with balanceAsOf
+  balanceAsOf?: IsoDate | null;
+}
+
+type AccountUpdate = Partial<AccountCreate>; // send only the fields that changed
+
+interface Profile {
+  exists: boolean;
+  monthlyIncome: Money | null;
+  incomeType: "salaried" | "self_employed" | "business" | "freelance" | "other" | null;
+  dependents: number;                // 0–20
+  cityTier: 1 | 2 | 3 | null;
+  taxRegime: "old" | "new" | null;
+  riskAppetite: "low" | "moderate" | "high" | null;
+  emergencyFundTargetMonths: number; // 1–24
+  lowBalanceThreshold: Money | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+type ProfileUpdate = Omit<Profile, "exists" | "createdAt" | "updatedAt">;
+```
+
+### How to integrate
+
+**Profile page**
+1. `GET /profile` to fill the form. If `exists` is `false`, show it as a first-time setup with
+   the returned defaults (`dependents: 0`, `emergencyFundTargetMonths: 6`).
+2. On save, `PUT /profile` with **every** field of `ProfileUpdate` (the form's full state).
+   `PUT` replaces the profile: a field left out goes back to its default.
+3. Treat `201` and `200` the same (both return the saved profile); `201` only means it was the
+   first save.
+4. Send `dependents`, `cityTier` and `emergencyFundTargetMonths` as JSON numbers (convert
+   `<input>` values with `Number(...)`), and money as strings like `"120000.00"`.
+5. Don't send `exists`, `createdAt` or `updatedAt` (unknown keys are rejected).
+
+**Accounts page**
+1. `GET /accounts`. Show `currentBalance` with `balanceAsOf` ("₹84,250.00 as of 1 Dec 2026");
+   when `currentBalance` is `null`, show "Add balance".
+2. Credit cards and loans: a negative balance means money owed. Display `"-12345.67"` as
+   "₹12,345.67 due" (or outstanding) rather than as a minus sign.
+3. Adding an account: `POST /accounts`. Only offer negative balances for `credit_card` and
+   `loan`, and validate `last4` as 4 digits before sending.
+4. Updating a balance: `PATCH /accounts/{id}` with both `currentBalance` and `balanceAsOf`
+   (default the date to today). Never send just one of them.
+5. Editing other fields: `PATCH` only the changed fields; the balance stays as it is.
+6. Changing the type of an account with a negative balance to a type that can't be negative
+   is rejected (`NEGATIVE_BALANCE_NOT_ALLOWED`). Ask the user to update or clear the balance
+   in the same request.
+7. `404 ACCOUNT_NOT_FOUND` on `PATCH`: the account no longer exists for this user; reload the
+   list.
+
+**Errors to handle**
+
+| Response | Show |
+|---|---|
+| `422 VALIDATION_ERROR` | Field messages from `details[]`. `field` is `body.<camelCaseName>` for single fields; `"body"` for rules that involve two fields (balance pair, a required field sent as `null`) |
+| `422 NEGATIVE_BALANCE_NOT_ALLOWED` | "Only credit cards and loans can have a negative balance" (`details.accountType`, `details.currentBalance`) |
+| `404 ACCOUNT_NOT_FOUND` | "This account no longer exists"; reload |
+| `401 NOT_AUTHENTICATED` | Clear the cookie and go to `/login` |
+
+**Dates:** `balanceAsOf` can't be later than today **in India time**. Use the user's local date
+only if the frontend runs in IST; otherwise compute today's date for `Asia/Kolkata`.
+
+**New category:** `GET /categories` now also returns `bank_charges` ("Fees & Charges",
+expense, group "Other", id `2053047c-b3bf-55b7-98c0-cd7c6babcba2`). Add an icon for it if
+categories are mapped to icons by slug.
+
 ## Needed on the frontend (all endpoints)
 
 1. **Authentication (server-side).**
@@ -212,10 +323,15 @@ In v1 all three flags are `false` for every user, demo accounts included.
 4. Dashboard component changes: nullable fields, availability, D15 labels.
 5. Switch off mocks for the dashboard.
 6. Later: transactions and analytics pages on the existing endpoints.
+7. Profile and accounts pages on the M0 endpoints (see "Profile and accounts" above). They need
+   a backend that has migration `0003` applied (not yet on production; see below).
 
 **Madhav (backend):**
 1. A separate Neon `dev` branch with demo data for Sahil's local testing, with credentials shared securely (never by chat or git).
-2. Later in 1.x: recurring-payment APIs, which turn on `upcomingBills`.
+2. Phase 2 M1: recurring-payment APIs, which turn on `upcomingBills`.
+3. Apply migration `0003` to production at the release milestone (M7), after approval. Until
+   then the production database is at revision `0002` and the M0 endpoints can't be used
+   against it.
 3. When deploying: add the production frontend origin to `CORS_ORIGINS`.
 
 ## Suggested message to Sahil

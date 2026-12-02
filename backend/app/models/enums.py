@@ -77,6 +77,14 @@ class RecurringKind(StrEnum):
     OTHER = "other"
 
 
+class RecurringSource(StrEnum):
+    """How a recurring payment was created (migration 0003). Demo rows are still `manual`;
+    they are identified as demo by `is_demo`."""
+
+    MANUAL = "manual"
+    DETECTED = "detected"
+
+
 class Frequency(StrEnum):
     WEEKLY = "weekly"
     MONTHLY = "monthly"

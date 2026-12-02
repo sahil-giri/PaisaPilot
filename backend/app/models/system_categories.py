@@ -1,8 +1,9 @@
 """System categories, shared by all users (categories.user_id IS NULL).
 
 IDs are deterministic (uuid5 of the slug) so they are identical in every environment and can
-be referenced by demo data and the frontend. Migration 0002 inserts a frozen copy of this list;
-a test checks the two never drift apart.
+be referenced by demo data and the frontend. Migration 0002 inserts a frozen copy of the first
+32 entries and migration 0003 adds `bank_charges`; a test checks the migrations' frozen lists
+never drift from this one.
 """
 
 import uuid
@@ -69,6 +70,8 @@ SYSTEM_CATEGORIES: tuple[SystemCategory, ...] = (
     # Transfer (excluded from all totals)
     SystemCategory("self_transfer", "Self Transfer", _T, "Transfers"),
     SystemCategory("credit_card_payment", "Credit Card Bill Payment", _T, "Transfers"),
+    # Added by migration 0003 (kept last so this list = 0002's frozen list + 0003's additions)
+    SystemCategory("bank_charges", "Fees & Charges", _E, "Other"),
 )
 
 SYSTEM_CATEGORIES_BY_SLUG = {c.slug: c for c in SYSTEM_CATEGORIES}

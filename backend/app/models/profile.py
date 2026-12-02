@@ -24,6 +24,10 @@ class FinancialProfile(UUIDPrimaryKeyMixin, UserOwnedMixin, TimestampMixin, Base
         enum_check("income_type", IncomeType),
         enum_check("tax_regime", TaxRegime),
         enum_check("risk_appetite", RiskAppetite),
+        CheckConstraint(
+            "low_balance_threshold IS NULL OR low_balance_threshold >= 0",
+            name="low_balance_threshold",
+        ),
     )
 
     monthly_income: Mapped[Decimal | None] = mapped_column(money_type())
@@ -36,3 +40,5 @@ class FinancialProfile(UUIDPrimaryKeyMixin, UserOwnedMixin, TimestampMixin, Base
         Integer, nullable=False, server_default="6"
     )
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    # Migration 0003. NULL = use the forecasting default.
+    low_balance_threshold: Mapped[Decimal | None] = mapped_column(money_type())

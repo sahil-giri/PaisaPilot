@@ -8,17 +8,19 @@ from sqlalchemy import (
     Date,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
     false,
+    text,
     true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
-from app.models.enums import Frequency, RecurringKind, TxnType
+from app.models.enums import Frequency, RecurringKind, RecurringSource, TxnType
 from app.models.mixins import TimestampMixin, UserOwnedMixin, UUIDPrimaryKeyMixin
 from app.models.types import enum_check, enum_type, money_type
 
@@ -39,6 +41,15 @@ class RecurringPayment(UUIDPrimaryKeyMixin, UserOwnedMixin, TimestampMixin, Base
         enum_check("kind", RecurringKind),
         enum_check("txn_type", TxnType),
         enum_check("frequency", Frequency),
+        enum_check("source", RecurringSource),
+        # One tracked recurring payment per detected pattern per user (migration 0003).
+        Index(
+            "uq_recurring_payments_user_match_key",
+            "user_id",
+            "match_key",
+            unique=True,
+            postgresql_where=text("match_key IS NOT NULL"),
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -57,3 +68,8 @@ class RecurringPayment(UUIDPrimaryKeyMixin, UserOwnedMixin, TimestampMixin, Base
     account_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
     is_demo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    # Migration 0003: how the row was created, and the normalised pattern key it matches.
+    source: Mapped[RecurringSource] = mapped_column(
+        enum_type(RecurringSource), nullable=False, server_default=RecurringSource.MANUAL.value
+    )
+    match_key: Mapped[str | None] = mapped_column(String(160))
