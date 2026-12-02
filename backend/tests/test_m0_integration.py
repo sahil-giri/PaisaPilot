@@ -494,7 +494,7 @@ def test_downgrade_refuses_and_changes_nothing(migrated_engine, committed_user, 
         setup(s, uid)
         s.commit()
     before = _schema_state(migrated_engine)
-    assert before["revision"] == "0003"
+    assert before["revision"] == "0004"
 
     with pytest.raises(DBAPIError) as exc:
         command.downgrade(_alembic_config(), "0002")
@@ -510,7 +510,7 @@ def test_downgrade_refuses_and_changes_nothing(migrated_engine, committed_user, 
 def test_downgrade_to_0002_and_upgrade_back_round_trip(migrated_engine):
     cfg = _alembic_config()
     before = _schema_state(migrated_engine)
-    assert before["revision"] == "0003" and _columns(before) >= M0_COLUMNS
+    assert before["revision"] == "0004" and _columns(before) >= M0_COLUMNS
     try:
         command.downgrade(cfg, "0002")
         down = _schema_state(migrated_engine)

@@ -6,6 +6,7 @@ from app.models.category import Category
 from app.models.goal import FinancialGoal
 from app.models.profile import FinancialProfile
 from app.models.recurring import RecurringPayment
+from app.models.statement_import import StatementImport
 from app.models.transaction import Transaction
 from app.models.user import User
 
@@ -16,6 +17,7 @@ __all__ = [
     "FinancialGoal",
     "FinancialProfile",
     "RecurringPayment",
+    "StatementImport",
     "Transaction",
     "User",
 ]

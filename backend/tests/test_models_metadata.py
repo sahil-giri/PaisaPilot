@@ -13,6 +13,7 @@ USER_OWNED_TABLES = {
     "recurring_payments",
     "financial_goals",
     "budgets",
+    "statement_imports",
 }
 MONEY_COLUMNS = {
     ("financial_profiles", "monthly_income"),
@@ -68,6 +69,7 @@ def test_cross_table_references_are_scoped_to_same_user():
         ("transactions", "account_id", "accounts"),
         ("transactions", "recurring_payment_id", "recurring_payments"),
         ("recurring_payments", "account_id", "accounts"),
+        ("statement_imports", "account_id", "accounts"),
     ]:
         fk = _fk(table, [col, "user_id"])
         assert fk is not None, f"{table}.{col} must be a composite FK with user_id"
