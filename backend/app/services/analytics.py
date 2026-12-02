@@ -79,3 +79,45 @@ def category_lookup(db: Session, user_id: UUID) -> dict[UUID, engine.CategoryInf
 
 def trend_range(end_month: date, months: int) -> tuple[date, date]:
     return engine.trend_months(end_month, months)[0], month_end(end_month)
+
+
+def ledger_query(user_id: UUID, start: date, end: date) -> Select:
+    """Like records_query, plus the details Phase 2 matching needs (ids, account, payment
+    mode, reference, linked recurring payment). Ordered by date, then id."""
+    return (
+        owned_columns_select(
+            Transaction,
+            user_id,
+            Transaction.id,
+            Transaction.txn_date,
+            Transaction.txn_type,
+            Transaction.amount,
+            Transaction.category_id,
+            Transaction.merchant,
+            Transaction.account_id,
+            Transaction.payment_mode,
+            Transaction.reference,
+            Transaction.recurring_payment_id,
+        )
+        .where(Transaction.txn_date >= start, Transaction.txn_date <= end)
+        .order_by(Transaction.txn_date, Transaction.id)
+    )
+
+
+def fetch_ledger(db: Session, user_id: UUID, start: date, end: date) -> list[engine.TxnRecord]:
+    """One user-scoped query for every Phase 2 engine that needs transaction details."""
+    return [
+        engine.TxnRecord(
+            txn_date=row.txn_date,
+            txn_type=row.txn_type,
+            amount=row.amount,
+            category_id=row.category_id,
+            merchant=row.merchant,
+            id=row.id,
+            account_id=row.account_id,
+            payment_mode=row.payment_mode,
+            reference=row.reference,
+            recurring_payment_id=row.recurring_payment_id,
+        )
+        for row in db.execute(ledger_query(user_id, start, end))
+    ]

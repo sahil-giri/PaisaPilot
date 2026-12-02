@@ -22,7 +22,7 @@ from uuid import UUID
 
 from app.core.money import quantize_money, quantize_ratio
 from app.core.time import add_months, month_start
-from app.models.enums import TxnType
+from app.models.enums import PaymentMode, TxnType
 
 ANALYTICS_VERSION = "1.1"  # 1.1: savings rate and shares are ratios (0-1)
 ZERO = Decimal("0.00")
@@ -37,6 +37,12 @@ class TxnRecord:
     amount: Decimal
     category_id: UUID | None = None
     merchant: str | None = None
+    # Phase 2 ledger details (filled by services.analytics.fetch_ledger; None elsewhere).
+    id: UUID | None = None
+    account_id: UUID | None = None
+    payment_mode: PaymentMode | None = None
+    reference: str | None = None
+    recurring_payment_id: UUID | None = None
 
 
 @dataclass(frozen=True)

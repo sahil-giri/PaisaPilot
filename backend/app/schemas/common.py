@@ -8,7 +8,7 @@ JSON keys are camelCase on the wire; Python attributes stay snake_case.
 """
 
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -102,3 +102,14 @@ class ErrorResponse(BaseModel):
 def error_responses(*status_codes: int) -> dict[int | str, dict[str, Any]]:
     """OpenAPI `responses=` helper documenting the error envelope."""
     return {code: {"model": ErrorResponse} for code in status_codes}
+
+
+class Alert(ApiModel):
+    """Shared alert shape (recurring amount changes, budgets, low balance). Branch on `code`;
+    `message` is display text in INR and may be reworded. `details` money values are 2-place
+    strings and ratios are numbers."""
+
+    severity: Literal["info", "warning", "critical"]
+    code: str
+    message: str
+    details: dict[str, Any] | None = None

@@ -50,6 +50,22 @@ def format_money(value: Decimal) -> str:
     return format(quantize_money(value), "f")
 
 
+def format_inr(value: Decimal) -> str:
+    """Human-readable rupees with Indian digit grouping, for messages only (never for data):
+    Decimal("120000") -> "₹1,20,000.00", Decimal("-649.5") -> "-₹649.50"."""
+    text = format_money(abs(value))
+    whole, paise = text.split(".")
+    if len(whole) > 3:
+        head, tail = whole[:-3], whole[-3:]
+        groups = []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        whole = ",".join([head, *groups, tail]) if head else ",".join([*groups, tail])
+    sign = "-" if value < 0 else ""
+    return f"{sign}₹{whole}.{paise}"
+
+
 # Ratios (savings rate, category share): 0.2856 means 28.56 %. Four decimal places keep the
 # same precision as a percentage with two decimals.
 RATIO_PLACES = Decimal("0.0001")

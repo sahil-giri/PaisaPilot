@@ -71,3 +71,27 @@ def cat_id(slug: str) -> str:
 
 def random_id() -> str:
     return str(uuid.uuid4())
+
+
+def make_recurring(db: Session, user: User, **overrides):
+    """A tracked recurring payment (defaults: Netflix, Rs 649 monthly on the 20th)."""
+    from app.models.enums import Frequency, RecurringKind
+    from app.models.recurring import RecurringPayment
+
+    values = {
+        "user_id": user.id,
+        "name": "Netflix",
+        "merchant": "Netflix",
+        "kind": RecurringKind.SUBSCRIPTION,
+        "txn_type": TxnType.EXPENSE,
+        "amount": Decimal("649.00"),
+        "frequency": Frequency.MONTHLY,
+        "day_of_month": 20,
+        "start_date": date(2026, 6, 20),
+        "match_key": "expense:netflix",
+    }
+    values.update(overrides)
+    payment = RecurringPayment(**values)
+    db.add(payment)
+    db.flush()
+    return payment
