@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { PrivateLink } from "@/components/layout/private-link";
 import { usePathname } from "next/navigation";
 import { navGroups } from "@/config/navigation";
 import { cn } from "@/lib/cn";
@@ -19,7 +19,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
               const active = pathname === href || pathname.startsWith(`${href}/`);
               return (
                 <li key={href}>
-                  <Link
+                  <PrivateLink
                     href={href}
                     onClick={onNavigate}
                     aria-current={active ? "page" : undefined}
@@ -35,7 +35,7 @@ export function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
                     )}
                     <Icon className="size-[1.125rem] shrink-0" aria-hidden="true" />
                     {label}
-                  </Link>
+                  </PrivateLink>
                 </li>
               );
             })}

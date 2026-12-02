@@ -4,7 +4,8 @@ import { cn } from "@/lib/cn";
 import { formatPercent } from "@/lib/format";
 import type { CategorySpend } from "@/types/finance";
 
-function Change({ ratio }: { ratio: number }) {
+function Change({ ratio }: { ratio: number | null }) {
+  if (ratio === null) return <span className="text-xs text-muted">No comparison</span>;
   if (Math.abs(ratio) < 0.01) return <span className="text-xs text-muted">No change</span>;
   const up = ratio > 0;
   const Icon = up ? ArrowUpRight : ArrowDownRight;
@@ -23,8 +24,8 @@ function Change({ ratio }: { ratio: number }) {
 }
 
 export function SpendingBreakdown({ categories, className }: { categories: CategorySpend[]; className?: string }) {
-  const sorted = [...categories].sort((a, b) => b.amount - a.amount);
-  const max = sorted[0]?.amount ?? 1;
+  const sorted = [...categories].sort((a, b) => Number(b.amount) - Number(a.amount));
+  const max = Number(sorted[0]?.amount) || 1;
 
   return (
     <Card className={className}>
@@ -35,9 +36,10 @@ export function SpendingBreakdown({ categories, className }: { categories: Categ
         </div>
       </CardHeader>
       <CardBody>
+        {!sorted.length && <p className="text-sm text-muted">No spending recorded this month.</p>}
         <ul className="flex flex-col gap-4">
           {sorted.map((c) => (
-            <li key={c.category}>
+            <li key={c.categoryId ?? "uncategorised"}>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="text-sm font-medium">{c.category}</span>
                 <span className="flex items-baseline gap-3">
@@ -46,7 +48,7 @@ export function SpendingBreakdown({ categories, className }: { categories: Categ
                 </span>
               </div>
               <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-paper" aria-hidden="true">
-                <div className="h-full rounded-full bg-pilot-500" style={{ width: `${(c.amount / max) * 100}%` }} />
+                <div className="h-full rounded-full bg-pilot-500" style={{ width: `${(Number(c.amount) / max) * 100}%` }} />
               </div>
               <p className="sr-only">{formatPercent(c.share)} of spending this month</p>
             </li>

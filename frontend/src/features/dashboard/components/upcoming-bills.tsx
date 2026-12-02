@@ -1,6 +1,6 @@
 import { Amount, Badge, type BadgeTone, Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui";
 import { formatDayMonth, formatINR } from "@/lib/format";
-import type { BillStatus, UpcomingBill } from "@/types/finance";
+import type { BillStatus, Rupees, UpcomingBill } from "@/types/finance";
 
 const statusMeta: Record<BillStatus, { label: string; tone: BadgeTone }> = {
   overdue: { label: "Overdue", tone: "negative" },
@@ -8,16 +8,16 @@ const statusMeta: Record<BillStatus, { label: string; tone: BadgeTone }> = {
   scheduled: { label: "Scheduled", tone: "neutral" },
 };
 
-export function UpcomingBills({ bills, className }: { bills: UpcomingBill[]; className?: string }) {
-  const total = bills.reduce((sum, b) => sum + b.amount, 0);
-
+export function UpcomingBills({ bills, total, className }: { bills: UpcomingBill[]; total: Rupees | null; className?: string }) {
   return (
     <Card className={className}>
       <CardHeader>
         <div>
           <CardTitle>Coming up</CardTitle>
           <CardDescription>
-            {bills.length} payments totalling {formatINR(total)}
+            {total === null ? "No recurring payments tracked yet."
+              : bills.length ? `${bills.length} payments totalling ${formatINR(total)}`
+              : "No payments due in the next 30 days."}
           </CardDescription>
         </div>
       </CardHeader>
@@ -34,7 +34,10 @@ export function UpcomingBills({ bills, className }: { bills: UpcomingBill[]; cla
                     <Badge tone={tone}>{label}</Badge>
                   </p>
                 </div>
-                <Amount value={b.amount} className="shrink-0 text-sm" />
+                <span className="shrink-0 text-right">
+                  <Amount value={b.amount} className="text-sm" />
+                  {b.amountIsEstimate && <span className="block text-xs text-muted">Estimate</span>}
+                </span>
               </li>
             );
           })}

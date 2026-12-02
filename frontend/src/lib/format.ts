@@ -3,7 +3,7 @@ import type { IsoDate, Rupees } from "@/types/finance";
 const inr = new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
-  maximumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 const inrCompact = new Intl.NumberFormat("en-IN", {
@@ -15,8 +15,8 @@ const inrCompact = new Intl.NumberFormat("en-IN", {
 });
 
 /** ₹1,24,500 — Indian digit grouping (lakh / crore). */
-export function formatINR(amount: Rupees, options: { compact?: boolean } = {}) {
-  return (options.compact ? inrCompact : inr).format(amount);
+export function formatINR(amount: Rupees | number, options: { compact?: boolean } = {}) {
+  return (options.compact ? inrCompact : inr).format(Number(amount));
 }
 
 /** 0.264 -> "26%" */

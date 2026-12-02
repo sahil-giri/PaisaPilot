@@ -1,12 +1,12 @@
 import { Amount, Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui";
 import { formatMonthYear, formatPercent } from "@/lib/format";
-import type { MonthSummary } from "@/types/finance";
+import type { MonthSummary, Rupees } from "@/types/finance";
 
-export function MonthSummaryCard({ summary, className }: { summary: MonthSummary; className?: string }) {
-  const saved = summary.income - summary.expenses;
+export function MonthSummaryCard({ summary, surplus, className }: { summary: MonthSummary; surplus: Rupees; className?: string }) {
   const rows = [
     { label: "Income", value: summary.income },
     { label: "Spent", value: summary.expenses },
+    { label: "Invested", value: summary.investments },
   ];
 
   return (
@@ -28,10 +28,10 @@ export function MonthSummaryCard({ summary, className }: { summary: MonthSummary
             </div>
           ))}
           <div className="flex items-baseline justify-between pt-3">
-            <dt className="text-sm text-muted">Saved</dt>
+            <dt className="text-sm text-muted">Surplus before investments</dt>
             <dd className="text-right">
-              <Amount value={saved} className="text-2xl text-gain-600" />
-              <p className="text-xs text-muted">{formatPercent(summary.savingsRate)} of your income</p>
+              <Amount value={surplus} className={Number(surplus) < 0 ? "text-2xl text-loss-600" : "text-2xl text-gain-600"} />
+              {summary.savingsRate !== null && <p className="text-xs text-muted">{formatPercent(summary.savingsRate)} of your income</p>}
             </dd>
           </div>
         </dl>

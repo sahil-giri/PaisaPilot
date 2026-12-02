@@ -1,4 +1,5 @@
-import { Text } from "@/components/ui";
+import { EmptyState, ErrorState, Text } from "@/components/ui";
+import { ApiError } from "@/lib/api/client";
 import { formatMonthYear } from "@/lib/format";
 import { dashboardService } from "@/services/dashboard";
 import { CashflowChart } from "./cashflow-chart";
@@ -15,19 +16,27 @@ import { UpcomingBills } from "./upcoming-bills";
  * the shell and skeleton stream first (required by Cache Components).
  */
 export async function DashboardContent() {
-  const overview = await dashboardService.getOverview();
+  let overview;
+  try {
+    overview = await dashboardService.getOverview();
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    return <ErrorState title="Could not load your dashboard" description="Reload the page to try again." />;
+  }
 
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       <Text variant="muted" className="lg:col-span-3 -mt-4">
         Figures for {formatMonthYear(overview.asOf)}.
       </Text>
-      <HealthScoreCard health={overview.healthScore} className="lg:col-span-2" />
-      <MonthSummaryCard summary={overview.thisMonth} />
+      {overview.healthScore
+        ? <HealthScoreCard health={overview.healthScore} className="lg:col-span-2" />
+        : <EmptyState title="Financial health score unavailable" description="More financial data is needed to calculate your score." className="lg:col-span-2" />}
+      <MonthSummaryCard summary={overview.thisMonth} surplus={overview.netSurplusThisMonth} />
       <CashflowChart points={overview.cashflow} className="lg:col-span-2" />
-      <UpcomingBills bills={overview.upcomingBills} />
+      <UpcomingBills bills={overview.upcomingBills} total={overview.upcomingBillsTotal} />
       <SpendingBreakdown categories={overview.spendingByCategory} className="lg:col-span-2" />
-      <LeakHighlights leaks={overview.leaks} />
+      <LeakHighlights leaks={overview.leaks} total={overview.leaksMonthlyTotal} />
       <CopilotPrompt className="lg:col-span-3" />
     </div>
   );

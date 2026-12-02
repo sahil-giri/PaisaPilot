@@ -1,68 +1,31 @@
-# PaisaPilot — Frontend
+# PaisaPilot frontend
 
-Next.js (App Router) + TypeScript + Tailwind CSS v4. Talks to the FastAPI backend
-through a typed service layer; runs fully on mock data until the API exists.
+Next.js renders the dashboard, accounts, and financial profile using the signed-in user's FastAPI session.
 
-## Run it
+## Run locally
 
-```bash
-cd frontend
-npm install
-cp .env.example .env.local   # optional: defaults already use mock data
-npm run dev                  # http://localhost:3000  (redirects to /dashboard)
+With the backend running on port 8000 against a development database, open PowerShell in `frontend`:
+
+```powershell
+npm.cmd ci
+npm.cmd run dev -- --webpack
 ```
 
-| Command | Purpose |
-| --- | --- |
-| `npm run dev` | Dev server |
-| `npm run build` | Production build (also typechecks) |
-| `npm start` | Serve the production build |
-| `npm run lint` | ESLint |
+Use [the local app](http://localhost:3000). Create an account at `/register` and sign in at `/login`. The dashboard is at `/dashboard`, and Accounts & Profile is at `/settings`.
 
-Requires Node 20.9+ (developed on Node 22).
+The default API address is `http://127.0.0.1:8000/api/v1`. For a different backend, set `PAISAPILOT_API_BASE_URL` in the Next server's environment before starting it. The legacy `NEXT_PUBLIC_API_BASE_URL` remains a fallback. The app always calls the API for these features. Keep credentials out of public environment variables.
 
-## Environment
+Next sends the bearer token to FastAPI from the server. Production deployments should use HTTPS so the browser can send the Secure session cookie.
 
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `NEXT_PUBLIC_USE_MOCKS` | `true` | `false` = call the real FastAPI backend |
-| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000/api/v1` | FastAPI base URL incl. version prefix |
+## Checks
 
-`NEXT_PUBLIC_*` values are shipped to the browser. **Never put secrets in them.**
-These are read at build time, so restart `dev` / rebuild after changing them.
-
-## Structure
-
-```
-src/
-├── app/                    Routes only (thin). (app)/ = pages inside the sidebar shell
-├── components/
-│   ├── ui/                 Design system: Button, Card, Badge, Input, Typography, Amount, Skeleton, Empty/ErrorState
-│   └── layout/             AppShell, Sidebar, MobileNav, PageHeader, FeaturePlaceholder
-├── features/<feature>/     Feature-specific components + logic (dashboard so far)
-├── services/               The ONLY layer UI code calls for data (mock <-> http switch lives here)
-├── mocks/                  Typed mock payloads
-├── types/finance.ts        API contract (what the UI expects from FastAPI)
-├── config/navigation.ts    Single source of truth for nav, page titles, placeholder copy
-└── lib/                    api client, config, formatting (₹ / lakh grouping), cn()
+```powershell
+npm.cmd run lint
+.\node_modules\.bin\tsc.cmd --noEmit --incremental false
+npm.cmd run build -- --webpack
+node --test tests/session.test.mjs
 ```
 
-## Connecting the real backend
+The session test starts the built frontend, an in-memory API fixture, and headless Microsoft Edge on loopback. It never calls the real backend or a database. Set `PAISAPILOT_BROWSER_PATH` to use a different Chromium executable.
 
-1. Match the JSON in `src/types/finance.ts` (camelCase) on the FastAPI side, or change the type here first.
-2. Set `NEXT_PUBLIC_USE_MOCKS=false` and `NEXT_PUBLIC_API_BASE_URL`.
-3. Dashboard expects `GET /dashboard/overview` → `DashboardOverview`.
-4. FastAPI must allow the frontend origin via CORS if the browser calls it directly.
-
-## Adding a feature (e.g. Forecast)
-
-1. Add contract types to `src/types/`, a mock to `src/mocks/`, a service to `src/services/`.
-2. Build components in `src/features/forecast/components/`.
-3. Replace `<FeaturePlaceholder href="/forecast" />` in `src/app/(app)/forecast/page.tsx`
-   with a page that wraps an async component in `<Suspense>`.
-
-## Next.js 16 notes
-
-`cacheComponents` is enabled: data fetching must sit inside `<Suspense>`, and
-`error.tsx` receives `retry` (not `reset`). See `AGENTS.md` and
-`node_modules/next/dist/docs/` before changing routing/caching behaviour.
+The Webpack commands are the fallback for Windows environments where the Turbopack CSS worker fails to start. The existing Turbopack commands are still available.

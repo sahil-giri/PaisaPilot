@@ -3,17 +3,17 @@ import { cn } from "@/lib/cn";
 import { formatINR, formatMonthShort } from "@/lib/format";
 import type { CashflowPoint } from "@/types/finance";
 
-const STEP = 50_000;
-
 /**
  * Income vs spending, last six months. Built with HTML/CSS (not SVG) so labels
  * keep their real size on small screens. A visually hidden table carries the
  * same data for screen readers.
  */
 export function CashflowChart({ points, className }: { points: CashflowPoint[]; className?: string }) {
-  const peak = Math.max(...points.flatMap((p) => [p.income, p.expenses]), 1);
-  const top = Math.ceil(peak / STEP) * STEP;
-  const ticks = Array.from({ length: top / STEP + 1 }, (_, i) => i * STEP);
+  const peak = Math.max(...points.flatMap((p) => [Number(p.income), Number(p.expenses)]), 1);
+  const magnitude = 10 ** Math.floor(Math.log10(peak / 4));
+  const step = Math.ceil(peak / (4 * magnitude)) * magnitude;
+  const top = step * 4;
+  const ticks = Array.from({ length: 5 }, (_, i) => i * step);
   const heightPct = (v: number) => `${(v / top) * 100}%`;
 
   return (
@@ -54,8 +54,8 @@ export function CashflowChart({ points, className }: { points: CashflowPoint[]; 
             <div className="absolute inset-0 flex items-end justify-between gap-2 sm:gap-4">
               {points.map((p) => (
                 <div key={p.month} className="flex h-full flex-1 items-end justify-center gap-1">
-                  <div className="w-full max-w-6 rounded-t-[0.3rem] bg-pilot-600" style={{ height: heightPct(p.income) }} />
-                  <div className="w-full max-w-6 rounded-t-[0.3rem] bg-marigold-500" style={{ height: heightPct(p.expenses) }} />
+                  <div className="w-full max-w-6 rounded-t-[0.3rem] bg-pilot-600" style={{ height: heightPct(Number(p.income)) }} />
+                  <div className="w-full max-w-6 rounded-t-[0.3rem] bg-marigold-500" style={{ height: heightPct(Number(p.expenses)) }} />
                 </div>
               ))}
             </div>

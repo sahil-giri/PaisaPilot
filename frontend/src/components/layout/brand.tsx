@@ -1,9 +1,9 @@
-import Link from "next/link";
+import { PrivateLink } from "@/components/layout/private-link";
 import { cn } from "@/lib/cn";
 
 export function Brand({ className }: { className?: string }) {
   return (
-    <Link
+    <PrivateLink
       href="/dashboard"
       className={cn("flex items-center gap-2.5 rounded-control focus-visible:outline-marigold-500", className)}
     >
@@ -14,6 +14,6 @@ export function Brand({ className }: { className?: string }) {
         ₹
       </span>
       <span className="font-display text-lg font-semibold tracking-tight">PaisaPilot</span>
-    </Link>
+    </PrivateLink>
   );
 }

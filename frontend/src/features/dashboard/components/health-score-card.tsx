@@ -7,7 +7,7 @@ import { HealthScoreDial } from "./health-score-dial";
 
 export function HealthScoreCard({ health, className }: { health: HealthScore; className?: string }) {
   const { label, tone } = bandMeta[health.band];
-  const change = health.changeFromLastMonth;
+  const change = health.changeFromLastMonth ?? 0;
   const ChangeIcon = change > 0 ? ArrowUpRight : change < 0 ? ArrowDownRight : Minus;
   // Weakest factors first: that is where the person can act.
   const factors = [...health.factors].sort((a, b) => a.score - b.score);
@@ -25,7 +25,7 @@ export function HealthScoreCard({ health, className }: { health: HealthScore; cl
       <CardBody className="grid gap-8 md:grid-cols-[auto_1fr] md:items-center">
         <div className="flex flex-col items-center gap-1">
           <HealthScoreDial score={health.score} bandLabel={label} />
-          <p
+          {health.changeFromLastMonth !== null && <p
             className={cn(
               "flex items-center gap-1 text-sm font-medium",
               change > 0 ? "text-gain-600" : change < 0 ? "text-loss-600" : "text-muted",
@@ -35,7 +35,7 @@ export function HealthScoreCard({ health, className }: { health: HealthScore; cl
             {change === 0
               ? "No change since last month"
               : `${Math.abs(change)} ${Math.abs(change) === 1 ? "point" : "points"} ${change > 0 ? "up" : "down"} since last month`}
-          </p>
+          </p>}
         </div>
 
         <div>

@@ -1,43 +1,44 @@
+import "server-only";
+
+import { redirect } from "next/navigation";
+import { requireSessionToken } from "@/lib/auth/session";
 import { config } from "@/lib/config";
 
-/** Thrown for any non-2xx response or network failure. */
 export class ApiError extends Error {
-  readonly status: number;
-  readonly detail?: unknown;
-
-  constructor(message: string, status: number, detail?: unknown) {
-    super(message);
+  constructor(readonly status: number) {
+    super(status ? `PaisaPilot API returned ${status}.` : "Could not reach the PaisaPilot API.");
     this.name = "ApiError";
-    this.status = status;
-    this.detail = detail;
   }
 }
 
-/**
- * The single place the frontend talks HTTP to the FastAPI backend.
- * Presentation components never call this directly; they go through
- * `src/services/*`, which makes swapping mock <-> real a one-line change.
- */
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const url = `${config.apiBaseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+/** Private calls use the current request's session and bypass shared caches. */
+export async function apiFetch<T>(
+  path: string,
+  options: { json?: object; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" } = {},
+): Promise<T> {
+  const publicAuth = path === "/auth/login" || path === "/auth/register";
+  const headers = new Headers({ Accept: "application/json" });
+  if (!publicAuth) {
+    const token = await requireSessionToken();
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (options.json) headers.set("Content-Type", "application/json");
 
   let response: Response;
   try {
-    response = await fetch(url, {
-      ...init,
-      headers: { Accept: "application/json", ...init.headers },
+    response = await fetch(`${config.apiBaseUrl}${path}`, {
+      method: options.method ?? (options.json ? "POST" : "GET"),
+      headers,
+      body: options.json ? JSON.stringify(options.json) : undefined,
       cache: "no-store",
-      signal: init.signal ?? AbortSignal.timeout(config.requestTimeoutMs),
+      redirect: "error",
+      signal: AbortSignal.timeout(config.requestTimeoutMs),
     });
-  } catch (cause) {
-    throw new ApiError("Could not reach the PaisaPilot API.", 0, cause);
+  } catch {
+    throw new ApiError(0);
   }
 
-  if (!response.ok) {
-    // FastAPI returns { detail: ... } for errors.
-    const body = await response.json().catch(() => undefined);
-    throw new ApiError(`Request failed with status ${response.status}.`, response.status, body);
-  }
-
+  if (!publicAuth && response.status === 401) redirect("/login?expired=1");
+  if (!response.ok) throw new ApiError(response.status);
   return (await response.json()) as T;
 }

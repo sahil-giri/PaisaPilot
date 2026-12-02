@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { PrivateLink } from "@/components/layout/private-link";
 import { buttonStyles, Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui";
 
 const suggestions = [
@@ -18,9 +18,9 @@ export function CopilotPrompt({ className }: { className?: string }) {
       </CardHeader>
       <CardBody className="flex flex-wrap gap-2">
         {suggestions.map((s) => (
-          <Link key={s} href="/copilot" className={buttonStyles({ variant: "secondary", size: "sm" })}>
+          <PrivateLink key={s} href="/copilot" className={buttonStyles({ variant: "secondary", size: "sm" })}>
             {s}
-          </Link>
+          </PrivateLink>
         ))}
       </CardBody>
     </Card>

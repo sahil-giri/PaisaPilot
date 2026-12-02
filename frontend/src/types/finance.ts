@@ -1,36 +1,20 @@
-/**
- * API contract types for the dashboard.
- *
- * These are the shapes the frontend EXPECTS from FastAPI. Madhav's Pydantic
- * models should serialise to exactly this JSON (camelCase). If the backend
- * needs to differ, change it here first and the compiler will point at every
- * component affected.
- */
-
-/** Calendar date, "YYYY-MM-DD". */
+/** FastAPI response contracts (camelCase JSON). Money is a decimal INR string. */
 export type IsoDate = string;
-/** Month, "YYYY-MM". */
 export type YearMonth = string;
-/** Amount in INR rupees (not paise). Decimal precision to be confirmed with backend. */
-export type Rupees = number;
-
+export type Rupees = string;
 export type HealthBand = "critical" | "fragile" | "steady" | "strong";
 
 export interface HealthFactor {
   id: string;
   label: string;
-  /** 0–100 */
   score: number;
-  /** One plain-language sentence explaining the score. */
   note: string;
 }
 
 export interface HealthScore {
-  /** 0–100 */
   score: number;
   band: HealthBand;
-  /** Points gained/lost versus last month. */
-  changeFromLastMonth: number;
+  changeFromLastMonth: number | null;
   factors: HealthFactor[];
 }
 
@@ -38,8 +22,8 @@ export interface MonthSummary {
   month: YearMonth;
   income: Rupees;
   expenses: Rupees;
-  /** 0–1 (e.g. 0.26 = 26%) */
-  savingsRate: number;
+  investments: Rupees;
+  savingsRate: number | null;
 }
 
 export interface CashflowPoint {
@@ -49,42 +33,88 @@ export interface CashflowPoint {
 }
 
 export interface CategorySpend {
+  categoryId: string | null;
   category: string;
   amount: Rupees;
-  /** Share of this month's total spending, 0–1. */
   share: number;
-  /** Change versus last month, as a ratio (0.12 = up 12%). */
-  changeVsLastMonth: number;
+  changeVsLastMonth: number | null;
 }
 
 export type BillStatus = "overdue" | "due_soon" | "scheduled";
 
 export interface UpcomingBill {
   id: string;
+  recurringPaymentId: string;
   name: string;
+  kind: "rent" | "emi" | "sip" | "bill" | "subscription" | "insurance" | "other";
   dueDate: IsoDate;
   amount: Rupees;
+  amountIsEstimate: boolean;
   status: BillStatus;
 }
-
-export type LeakKind = "subscription" | "fees" | "interest" | "duplicate" | "other";
 
 export interface MoneyLeak {
   id: string;
   title: string;
   description: string;
-  kind: LeakKind;
+  kind: "subscription" | "fees" | "interest" | "duplicate" | "other";
   estimatedMonthlyLoss: Rupees;
+  basis: "actual_cost_change" | "actual_cost" | "possible_duplicate_charge";
 }
 
 export interface DashboardOverview {
-  /** Date the numbers were calculated for. */
   asOf: IsoDate;
-  healthScore: HealthScore;
+  currency: "INR";
+  availability: {
+    healthScore: boolean;
+    upcomingBills: boolean;
+    leaks: boolean;
+    reasons: {
+      healthScore: "insufficient_data" | null;
+      upcomingBills: "no_tracked_recurring_payments" | null;
+      leaks: "insufficient_history" | null;
+    };
+  };
+  healthScore: HealthScore | null;
   thisMonth: MonthSummary;
-  /** Oldest -> newest, ending with the current month. */
+  netSurplusThisMonth: Rupees;
   cashflow: CashflowPoint[];
   spendingByCategory: CategorySpend[];
   upcomingBills: UpcomingBill[];
+  upcomingBillsTotal: Rupees | null;
   leaks: MoneyLeak[];
+  leaksMonthlyTotal: Rupees | null;
+  algorithmVersion: string;
+}
+
+export interface User {
+  id: string;
+  email: string;
+  fullName: string;
+  createdAt: string;
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  accountType: "savings" | "current" | "credit_card" | "wallet" | "cash" | "loan" | "investment";
+  institution: string | null;
+  last4: string | null;
+  isActive: boolean;
+  currentBalance: Rupees | null;
+  balanceAsOf: IsoDate | null;
+}
+
+export interface FinancialProfile {
+  exists: boolean;
+  monthlyIncome: Rupees | null;
+  incomeType: "salaried" | "self_employed" | "freelance" | "business" | "other" | null;
+  dependents: number;
+  cityTier: number | null;
+  taxRegime: "old" | "new" | null;
+  riskAppetite: "low" | "moderate" | "high" | null;
+  emergencyFundTargetMonths: number;
+  lowBalanceThreshold: Rupees | null;
+  createdAt: string | null;
+  updatedAt: string | null;
 }
