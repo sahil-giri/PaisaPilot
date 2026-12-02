@@ -4,7 +4,8 @@ import { cn } from "@/lib/cn";
 import { formatPercent } from "@/lib/format";
 import type { CategorySpend } from "@/types/finance";
 
-function Change({ ratio }: { ratio: number }) {
+/** Month-on-month change arrow. Exported so Analytics shows changes exactly the way the dashboard does. */
+export function Change({ ratio }: { ratio: number }) {
   if (Math.abs(ratio) < 0.01) return <span className="text-xs text-muted">No change</span>;
   const up = ratio > 0;
   const Icon = up ? ArrowUpRight : ArrowDownRight;

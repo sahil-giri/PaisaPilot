@@ -3,7 +3,7 @@ import { Card, CardBody, Skeleton } from "@/components/ui";
 /** Matches the dashboard grid so the page doesn't jump when data arrives. */
 export function DashboardSkeleton() {
   return (
-    <div role="status" aria-label="Loading your dashboard" className="grid gap-5 lg:grid-cols-3">
+    <div role="status" aria-label="Loading your dashboard" className="grid grid-cols-1 gap-5 lg:grid-cols-3">
       <Card as="div" className="lg:col-span-2">
         <CardBody className="space-y-6">
           <Skeleton className="h-6 w-40" />

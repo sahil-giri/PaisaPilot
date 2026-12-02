@@ -21,7 +21,9 @@ export function CashflowChart({ points, className }: { points: CashflowPoint[]; 
       <CardHeader>
         <div>
           <CardTitle>Income and spending</CardTitle>
-          <CardDescription>Last {points.length} months</CardDescription>
+          <CardDescription>
+            Last {points.length} {points.length === 1 ? "month" : "months"}
+          </CardDescription>
         </div>
         <ul className="flex gap-4 text-xs text-ink-soft" aria-hidden="true">
           <li className="flex items-center gap-1.5">
@@ -72,25 +74,27 @@ export function CashflowChart({ points, className }: { points: CashflowPoint[]; 
           </div>
         </div>
 
-        <table className="sr-only">
-          <caption>Income and spending by month</caption>
-          <thead>
-            <tr>
-              <th scope="col">Month</th>
-              <th scope="col">Income</th>
-              <th scope="col">Spent</th>
-            </tr>
-          </thead>
-          <tbody>
-            {points.map((p) => (
-              <tr key={p.month}>
-                <th scope="row">{formatMonthShort(p.month)}</th>
-                <td>{formatINR(p.income)}</td>
-                <td>{formatINR(p.expenses)}</td>
+        <div className="sr-only">
+          <table>
+            <caption>Income and spending by month</caption>
+            <thead>
+              <tr>
+                <th scope="col">Month</th>
+                <th scope="col">Income</th>
+                <th scope="col">Spent</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {points.map((p) => (
+                <tr key={p.month}>
+                  <th scope="row">{formatMonthShort(p.month)}</th>
+                  <td>{formatINR(p.income)}</td>
+                  <td>{formatINR(p.expenses)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </CardBody>
     </Card>
   );

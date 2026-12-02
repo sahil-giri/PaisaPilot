@@ -18,7 +18,7 @@ export function CopilotPrompt({ className }: { className?: string }) {
       </CardHeader>
       <CardBody className="flex flex-wrap gap-2">
         {suggestions.map((s) => (
-          <Link key={s} href="/copilot" className={buttonStyles({ variant: "secondary", size: "sm" })}>
+          <Link key={s} href="/copilot" className={buttonStyles({ variant: "secondary", size: "sm", className: "h-auto min-h-8 whitespace-normal py-1.5 text-left" })}>
             {s}
           </Link>
         ))}

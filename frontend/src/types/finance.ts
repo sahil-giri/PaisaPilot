@@ -49,6 +49,9 @@ export interface CashflowPoint {
 }
 
 export interface CategorySpend {
+  /** Stable id; matches `Category.id` in `transactions.ts`. */
+  categoryId: string;
+  /** Display label. */
   category: string;
   amount: Rupees;
   /** Share of this month's total spending, 0–1. */
@@ -67,7 +70,12 @@ export interface UpcomingBill {
   status: BillStatus;
 }
 
-export type LeakKind = "subscription" | "fees" | "interest" | "duplicate" | "other";
+/**
+ * What kind of leak this is. `habit` = a recurring behaviour that costs more than it needs to
+ * (e.g. frequent delivery orders); `spike` = a category that periodically overshoots a normal month.
+ * Full detail (evidence, advice) is in `types/leaks.ts`; `MoneyLeak` is the short form used by the dashboard.
+ */
+export type LeakKind = "subscription" | "fees" | "interest" | "duplicate" | "habit" | "spike" | "other";
 
 export interface MoneyLeak {
   id: string;

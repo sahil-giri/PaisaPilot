@@ -35,9 +35,12 @@ export function formatSigned(value: number) {
 // avoid the off-by-one-day bug when the viewer's timezone is behind UTC.
 const dayMonth = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
 const monthShort = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });
+const fullDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const monthYear = new Intl.DateTimeFormat("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 
 export const formatDayMonth = (d: IsoDate) => dayMonth.format(new Date(d));
+/** "2026-12-05" -> "5 Dec 2026" */
+export const formatFullDate = (d: IsoDate) => fullDate.format(new Date(d));
 /** "2026-07" -> "Jul" */
 export const formatMonthShort = (yyyyMm: string) => monthShort.format(new Date(`${yyyyMm}-01`));
 /** "2026-12-02" -> "December 2026" */

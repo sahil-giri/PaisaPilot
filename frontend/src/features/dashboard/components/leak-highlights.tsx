@@ -11,7 +11,7 @@ export function LeakHighlights({ leaks, className }: { leaks: MoneyLeak[]; class
       <CardHeader>
         <div>
           <CardTitle>Money leaks</CardTitle>
-          <CardDescription>About {formatINR(monthly * 12)} a year slipping away.</CardDescription>
+          <CardDescription>The biggest ones cost about {formatINR(monthly * 12)} a year.</CardDescription>
         </div>
       </CardHeader>
       <CardBody className="flex flex-col gap-4">

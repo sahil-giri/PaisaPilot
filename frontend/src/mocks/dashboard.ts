@@ -1,36 +1,40 @@
 import type { CategorySpend, DashboardOverview } from "@/types/finance";
+import { savingsRate, toCategorySpend } from "./analytics";
+import { mockLeakReport } from "./leaks";
+import {
+  expensesByCategory,
+  mockCategories,
+  MOCK_AS_OF,
+  MOCK_CURRENT_MONTH,
+  MOCK_MONTHS,
+  monthTotals,
+} from "./transactions";
 
 /**
  * Mock payload for GET /dashboard/overview.
- * Numbers are internally consistent (categories sum to this month's expenses)
- * so charts and totals never contradict each other on screen.
+ *
+ * Every money figure here is DERIVED from `mocks/transactions.ts` (the same data
+ * the Transactions page lists), so totals, categories, the cashflow chart and the
+ * transaction list can never contradict each other. The sample "today" is late
+ * in December, so December reads as an almost-complete month and the bills below
+ * are the next ones coming up (rent, card, electricity and the EMI have all been
+ * paid for December already; they appear here for January). `leaks` are the three biggest
+ * from `mocks/leaks.ts`, which DETECTS them from the same transactions.
  */
 
-const categoryAmounts: Array<[string, number, number]> = [
-  // [category, amount, change vs last month]
-  ["Rent", 32000, 0],
-  ["EMIs", 14000, 0],
-  ["Food & dining", 12500, 0.18],
-  ["Groceries", 9500, -0.04],
-  ["Shopping", 7000, 0.31],
-  ["Other", 7000, 0.02],
-  ["Transport", 6500, -0.07],
-  ["Subscriptions", 3500, 0.09],
-];
+const lastMonth = MOCK_MONTHS[MOCK_MONTHS.length - 2];
+const thisMonthSpend = expensesByCategory(MOCK_CURRENT_MONTH);
+const lastMonthSpend = expensesByCategory(lastMonth);
+const totalSpend = [...thisMonthSpend.values()].reduce((sum, amount) => sum + amount, 0);
 
-const totalSpend = categoryAmounts.reduce((sum, [, amount]) => sum + amount, 0);
+const spendingByCategory: CategorySpend[] = mockCategories
+  .filter((c) => thisMonthSpend.has(c.id))
+  .map((c) => toCategorySpend(c, thisMonthSpend.get(c.id) ?? 0, lastMonthSpend.get(c.id) ?? 0, totalSpend));
 
-const spendingByCategory: CategorySpend[] = categoryAmounts.map(([category, amount, change]) => ({
-  category,
-  amount,
-  share: amount / totalSpend,
-  changeVsLastMonth: change,
-}));
-
-const income = 125000;
+const { income } = monthTotals(MOCK_CURRENT_MONTH);
 
 export const mockDashboardOverview: DashboardOverview = {
-  asOf: "2026-12-02",
+  asOf: MOCK_AS_OF,
   healthScore: {
     score: 68,
     band: "steady",
@@ -44,48 +48,21 @@ export const mockDashboardOverview: DashboardOverview = {
     ],
   },
   thisMonth: {
-    month: "2026-12",
+    month: MOCK_CURRENT_MONTH,
     income,
     expenses: totalSpend,
-    savingsRate: (income - totalSpend) / income,
+    savingsRate: savingsRate(income, totalSpend),
   },
-  cashflow: [
-    { month: "2026-07", income: 118000, expenses: 87000 },
-    { month: "2026-08", income: 118000, expenses: 96500 },
-    { month: "2026-09", income: 121000, expenses: 89000 },
-    { month: "2026-10", income: 121000, expenses: 101500 },
-    { month: "2026-11", income: 125000, expenses: 88000 },
-    { month: "2026-12", income, expenses: totalSpend },
-  ],
+  cashflow: MOCK_MONTHS.map((month) => ({ month, ...monthTotals(month) })),
   spendingByCategory,
   upcomingBills: [
-    { id: "bill-internet", name: "Broadband", dueDate: "2026-12-01", amount: 1179, status: "overdue" },
-    { id: "bill-rent", name: "Rent", dueDate: "2026-12-05", amount: 32000, status: "due_soon" },
-    { id: "bill-card", name: "Credit card statement", dueDate: "2026-12-08", amount: 18420, status: "due_soon" },
-    { id: "bill-electricity", name: "Electricity", dueDate: "2026-12-12", amount: 2150, status: "scheduled" },
-    { id: "bill-emi", name: "Home loan EMI", dueDate: "2026-12-15", amount: 14000, status: "scheduled" },
+    { id: "bill-internet", name: "Broadband", dueDate: "2026-12-26", amount: 1179, status: "overdue" },
+    { id: "bill-rent", name: "Rent", dueDate: "2027-01-01", amount: 32000, status: "due_soon" },
+    { id: "bill-card", name: "Credit card statement", dueDate: "2027-01-04", amount: 18420, status: "due_soon" },
+    { id: "bill-electricity", name: "Electricity", dueDate: "2027-01-12", amount: 2150, status: "scheduled" },
+    { id: "bill-emi", name: "Home loan EMI", dueDate: "2027-01-15", amount: 14000, status: "scheduled" },
   ],
-  leaks: [
-    {
-      id: "leak-card-interest",
-      title: "Interest on your credit card balance",
-      description: "You carried a balance for the third month in a row.",
-      kind: "interest",
-      estimatedMonthlyLoss: 1840,
-    },
-    {
-      id: "leak-subscriptions",
-      title: "Streaming apps you haven't opened in 60 days",
-      description: "Three subscriptions renew every month.",
-      kind: "subscription",
-      estimatedMonthlyLoss: 1147,
-    },
-    {
-      id: "leak-bank-fees",
-      title: "ATM and SMS charges",
-      description: "Small fees from two accounts add up across the year.",
-      kind: "fees",
-      estimatedMonthlyLoss: 354,
-    },
-  ],
+  leaks: mockLeakReport.leaks
+    .slice(0, 3)
+    .map(({ id, title, description, kind, estimatedMonthlyLoss }) => ({ id, title, description, kind, estimatedMonthlyLoss })),
 };

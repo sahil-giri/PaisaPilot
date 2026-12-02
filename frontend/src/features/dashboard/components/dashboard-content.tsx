@@ -18,7 +18,7 @@ export async function DashboardContent() {
   const overview = await dashboardService.getOverview();
 
   return (
-    <div className="grid gap-5 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
       <Text variant="muted" className="lg:col-span-3 -mt-4">
         Figures for {formatMonthYear(overview.asOf)}.
       </Text>

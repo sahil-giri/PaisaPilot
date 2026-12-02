@@ -41,28 +41,12 @@ export const navGroups: NavGroup[] = [
         label: "Transactions",
         description: "Every rupee in and out, in one place.",
         icon: ReceiptIndianRupee,
-        preview: {
-          headline: "Your transactions will live here",
-          questions: [
-            "What did I spend on last week?",
-            "Which payments were categorised wrongly?",
-            "Where did that ₹4,200 go?",
-          ],
-        },
       },
       {
         href: "/analytics",
         label: "Analytics",
         description: "See where your money goes and how it changes.",
         icon: ChartNoAxesCombined,
-        preview: {
-          headline: "Spending and income analytics are on the way",
-          questions: [
-            "How does this month compare with the last six?",
-            "Which categories grow fastest?",
-            "How steady is my income?",
-          ],
-        },
       },
     ],
   },
@@ -74,14 +58,6 @@ export const navGroups: NavGroup[] = [
         label: "Money leaks",
         description: "Find the money quietly slipping away.",
         icon: Droplets,
-        preview: {
-          headline: "The Money Leak Detector is being built",
-          questions: [
-            "Which subscriptions am I paying for but not using?",
-            "How much do fees and interest cost me each year?",
-            "Am I paying for the same thing twice?",
-          ],
-        },
       },
       {
         href: "/forecast",
