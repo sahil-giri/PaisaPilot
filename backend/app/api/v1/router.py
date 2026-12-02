@@ -8,6 +8,7 @@ from app.api.v1 import (
     budgets,
     dashboard,
     forecast,
+    health_score,
     insights,
     profile,
     recurring,
@@ -27,3 +28,4 @@ api_router.include_router(recurring.router)
 api_router.include_router(budgets.router)
 api_router.include_router(insights.router)
 api_router.include_router(forecast.router)
+api_router.include_router(health_score.router)
