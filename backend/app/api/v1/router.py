@@ -5,6 +5,7 @@ from app.api.v1 import (
     accounts,
     analytics,
     auth,
+    budgets,
     dashboard,
     profile,
     recurring,
@@ -21,3 +22,4 @@ api_router.include_router(dashboard.router)
 api_router.include_router(profile.router)
 api_router.include_router(accounts.router)
 api_router.include_router(recurring.router)
+api_router.include_router(budgets.router)
